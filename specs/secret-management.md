@@ -48,14 +48,9 @@ This specification describes how `piv-keyring-unlock` manages secrets using a tw
 
 ### Encryption Algorithms
 
-| Layer | Component | Algorithm | Details |
-|-------|-----------|-----------|---------|
-| Master Key | Curve | NIST P-256 | secp256r1 |
-| Master Key | Key Agreement | ECDH | Ephemeral-static Diffie-Hellman |
-| Master Key | KDF | HKDF-SHA256 | RFC 5869 compliant |
-| Master Key | Encryption | AES-256-GCM | Wraps the 32-byte master key |
-| Secrets | Encryption | AES-256-GCM | 256-bit key, 96-bit nonce |
-| Secrets | AAD | secret_id + version | Binds ciphertext to entry |
+See `crypto-module.md` for detailed algorithm specifications. Summary:
+- **Master Key Layer**: ECIES with NIST P-256, HKDF-SHA256, AES-256-GCM
+- **Secrets Layer**: AES-256-GCM with AAD binding (secret_id + version)
 
 ### Operation Efficiency
 
@@ -132,12 +127,15 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 - `created_at`: When vault was first created
 - `modified_at`: Last modification timestamp
 - `master_key_id`: Random identifier for current master key (changes on rotation)
+- `devices`: Map of enrolled devices, keyed by YubiKey serial number (stored as string, corresponds to `Serial` type from yubikey crate)
+- `secrets`: Map of encrypted secrets, keyed by secret ID
 
 **Device entry:**
+- Key: YubiKey serial number as string (e.g., `"12345678"`)
 - `name`: User-friendly name
 - `enrolled_at`: Enrollment timestamp
 - `public_key_fingerprint`: SHA-256 of public key (for integrity verification)
-- `encrypted_master_key.ephemeral_pubkey`: Compressed P-256 point (base64)
+- `encrypted_master_key.ephemeral_pubkey`: Uncompressed P-256 point, 65 bytes (base64)
 - `encrypted_master_key.nonce`: 12-byte AES-GCM nonce (base64)
 - `encrypted_master_key.ciphertext`: Encrypted master key + auth tag (base64)
 
@@ -162,6 +160,10 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 
 Initialize a new vault with the first YubiKey.
 
+**Options:**
+- `--pin-policy <POLICY>` - PIN policy for generated key (default: `once`)
+- `--touch-policy <POLICY>` - Touch policy for generated key (default: `never`)
+
 ```
 $ piv-keyring-unlock init
 
@@ -174,9 +176,9 @@ Select YubiKey [1]: 1
 
 Slot R1 is empty. Generate new key? [Y/n]: y
 
-[Pinentry dialog: "Enter PIN for YubiKey 12345678"]
+[Pinentry dialog: "Enter management key for YubiKey 12345678 (or leave blank for default)"]
 
-Generating ECC P-256 key in slot R1...
+Generating ECC P-256 key in slot R1 (PIN: once, Touch: never)...
 Key generated successfully.
 
 Enter a name for this YubiKey: Primary YubiKey
@@ -187,7 +189,7 @@ Encrypting master key for YubiKey...
 Vault created successfully at ~/.local/share/piv-keyring-unlock/vault.json
 ```
 
-Note: PIN entry is handled by `pinentry` (GUI dialog or curses), not stdin.
+Note: Management key entry is handled by `pinentry` (GUI dialog or curses), not stdin. PIN is only requested if the key's PinPolicy requires it.
 
 ### `piv-keyring-unlock secret add <id>`
 
@@ -198,8 +200,25 @@ $ piv-keyring-unlock secret add gnome-keyring
 
 Insert enrolled YubiKey to unlock vault.
 Found: Primary YubiKey (12345678)
+PIN Policy: Once
 
 [Pinentry dialog: "Enter PIN for YubiKey 12345678"]
+
+Enter description []: GNOME Keyring login password
+
+[Pinentry dialog: "Enter secret value for gnome-keyring" with confirmation]
+
+Secret "gnome-keyring" added successfully.
+```
+
+If the key was generated with `--pin-policy never`, the PIN dialog is skipped:
+
+```
+$ piv-keyring-unlock secret add gnome-keyring
+
+Insert enrolled YubiKey to unlock vault.
+Found: Primary YubiKey (12345678)
+PIN Policy: Never
 
 Enter description []: GNOME Keyring login password
 
@@ -257,6 +276,12 @@ Secret removed.
 
 Enroll a new YubiKey.
 
+**Options:**
+- `--pin-policy <POLICY>` - PIN policy for generated key (default: `once`)
+  - `default`, `never`, `once`, `always`
+- `--touch-policy <POLICY>` - Touch policy for generated key (default: `never`)
+  - `default`, `never`, `always`, `cached`
+
 ```
 $ piv-keyring-unlock device add
 
@@ -270,13 +295,18 @@ Found: Serial 87654321, Slot R1: Empty
 
 Generate new key in slot R1? [Y/n]: y
 
-[Pinentry dialog: "Enter PIN for YubiKey 87654321"]
+[Pinentry dialog: "Enter management key for YubiKey 87654321 (or leave blank for default)"]
 
-Generating ECC P-256 key...
+Generating ECC P-256 key (PIN: once, Touch: never)...
 Enter a name for this YubiKey: Backup YubiKey
 
 Encrypting master key for new YubiKey...
 Done! YubiKey "Backup YubiKey" (87654321) enrolled.
+```
+
+Example with custom policies:
+```
+$ piv-keyring-unlock device add --pin-policy always --touch-policy cached
 ```
 
 ### `piv-keyring-unlock device list`
@@ -362,49 +392,6 @@ Unlocking GNOME Keyring...
 Keyring unlocked successfully.
 ```
 
-## Systemd Integration
-
-The application is designed to run as a user systemd service, triggered at login.
-
-### Service Unit
-
-Location: `~/.config/systemd/user/piv-keyring-unlock.service`
-
-```ini
-[Unit]
-Description=Unlock GNOME Keyring with PIV YubiKey
-After=graphical-session.target
-Wants=graphical-session.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/piv-keyring-unlock unlock-keyring
-Environment=DISPLAY=%I
-# Inherit WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS from session
-PassEnvironment=WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
-
-[Install]
-WantedBy=graphical-session.target
-```
-
-### Activation
-
-Enable the service to run at graphical login:
-
-```
-$ systemctl --user enable piv-keyring-unlock.service
-$ systemctl --user start piv-keyring-unlock.service  # Test now
-```
-
-### Environment Requirements
-
-For pinentry GUI to work under systemd, the service needs access to:
-- `DISPLAY` or `WAYLAND_DISPLAY` - for GUI pinentry
-- `DBUS_SESSION_BUS_ADDRESS` - for GNOME Keyring communication
-- `GNOME_KEYRING_CONTROL` - for keyring socket (if set)
-
-These are typically available after `graphical-session.target`.
-
 ## Library API
 
 ### Module: `vault`
@@ -414,35 +401,23 @@ use std::path::PathBuf;
 use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
-/// The master key (zeroized on drop)
-pub type MasterKey = Zeroizing<[u8; 32]>;
+// Re-export crypto types used in vault
+pub use crate::crypto::{MasterKey, SecretValue, EciesEncryptedData};
 
-/// A decrypted secret (zeroized on drop)
-pub type SecretValue = Zeroizing<Vec<u8>>;
+// Re-export Serial type from piv module (originally from yubikey crate)
+pub use crate::piv::Serial;
 
-/// ECIES-encrypted data
+/// Secret entry in vault (wraps crypto layer's encrypted data with metadata)
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EncryptedData {
-    /// Ephemeral public key (compressed P-256, base64)
-    pub ephemeral_pubkey: String,
-    /// AES-GCM nonce (base64)
-    pub nonce: String,
-    /// Ciphertext + auth tag (base64)
-    pub ciphertext: String,
-}
-
-/// AES-GCM encrypted data (for secrets)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EncryptedSecret {
+pub struct SecretEntry {
     /// Human-readable description
     pub description: String,
     /// Creation timestamp
     pub created_at: DateTime<Utc>,
     /// Last modification timestamp
     pub modified_at: DateTime<Utc>,
-    /// Version counter (incremented on each update)
+    /// Version counter (incremented on each update, used in AAD)
     pub version: u32,
     /// AES-GCM nonce (base64)
     pub nonce: String,
@@ -457,13 +432,16 @@ pub struct Device {
     pub name: String,
     /// Enrollment timestamp
     pub enrolled_at: DateTime<Utc>,
-    /// SHA-256 fingerprint of public key
+    /// SHA-256 fingerprint of public key (format: "sha256:hex...")
     pub public_key_fingerprint: String,
-    /// Master key encrypted for this device
-    pub encrypted_master_key: EncryptedData,
+    /// Master key encrypted for this device (ECIES)
+    pub encrypted_master_key: EciesEncryptedData,
 }
 
 /// The vault structure (serialized to JSON)
+///
+/// Note: Device serials are stored as string keys in JSON for compatibility,
+/// but the API uses the `Serial` type from the yubikey crate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Vault {
     /// Format version
@@ -474,10 +452,10 @@ pub struct Vault {
     pub modified_at: DateTime<Utc>,
     /// Current master key identifier (changes on rotation)
     pub master_key_id: String,
-    /// Enrolled devices, keyed by serial number
+    /// Enrolled devices, keyed by serial number (as string for JSON compatibility)
     pub devices: HashMap<String, Device>,
     /// Encrypted secrets, keyed by secret ID
-    pub secrets: HashMap<String, EncryptedSecret>,
+    pub secrets: HashMap<String, SecretEntry>,
 }
 
 impl Vault {
@@ -500,66 +478,66 @@ impl Vault {
     pub fn new() -> Self;
 
     /// Check if a device is enrolled
-    pub fn has_device(&self, serial: u32) -> bool;
+    pub fn has_device(&self, serial: Serial) -> bool;
 
     /// Check if a secret exists
     pub fn has_secret(&self, id: &str) -> bool;
 
     /// Get list of device serials
-    pub fn device_serials(&self) -> Vec<u32>;
+    pub fn device_serials(&self) -> Vec<Serial>;
 
     /// Get list of secret IDs
     pub fn secret_ids(&self) -> Vec<&str>;
+
+    /// Get a device by serial number
+    pub fn get_device(&self, serial: Serial) -> Option<&Device>;
+
+    /// Add or update a device
+    pub fn set_device(&mut self, serial: Serial, device: Device);
+
+    /// Remove a device by serial number
+    pub fn remove_device(&mut self, serial: Serial) -> Option<Device>;
 }
 ```
 
 ### Module: `crypto`
 
+See `crypto-module.md` for the complete crypto module specification.
+
+The vault module uses these crypto functions:
+
 ```rust
-use p256::PublicKey;
-use yubikey::YubiKey;
+use crate::crypto::{
+    // ECIES operations (master key encryption)
+    encrypt_for_pubkey,
+    decrypt_with_shared_secret,
+    parse_ephemeral_pubkey,
 
-/// Encrypt the master key for a device using ECIES
-pub fn encrypt_master_key(
-    master_key: &MasterKey,
-    recipient_pubkey: &PublicKey,
-) -> Result<EncryptedData, CryptoError>;
+    // Secret encryption (AES-256-GCM)
+    encrypt_secret,
+    decrypt_secret,
 
-/// Decrypt the master key using a YubiKey
-pub fn decrypt_master_key(
-    yubikey: &mut YubiKey,
-    pin: &[u8],
-    encrypted: &EncryptedData,
-) -> Result<MasterKey, CryptoError>;
+    // Utilities
+    generate_master_key,
+    fingerprint,
 
-/// Encrypt a secret with the master key
-/// AAD = secret_id + version (as bytes)
-pub fn encrypt_secret(
-    master_key: &MasterKey,
-    secret_id: &str,
-    version: u32,
-    plaintext: &[u8],
-) -> Result<(String, String), CryptoError>; // Returns (nonce, ciphertext)
+    // Types
+    MasterKey,
+    SecretValue,
+    EciesEncryptedData,
+    EncryptedSecret as CryptoEncryptedSecret,
+    CryptoError,
+};
 
-/// Decrypt a secret with the master key
-/// AAD = secret_id + version (as bytes)
-pub fn decrypt_secret(
-    master_key: &MasterKey,
-    secret_id: &str,
-    version: u32,
-    nonce: &str,
-    ciphertext: &str,
-) -> Result<SecretValue, CryptoError>;
-
-/// Generate a new random master key
-pub fn generate_master_key() -> MasterKey;
-
-/// Generate a random master key ID
-pub fn generate_master_key_id() -> String;
-
-/// Compute public key fingerprint
-pub fn fingerprint(pubkey: &PublicKey) -> String;
+/// Generate a random master key ID (8 hex characters)
+pub fn generate_master_key_id() -> String {
+    use rand::Rng;
+    let bytes: [u8; 4] = rand::thread_rng().gen();
+    hex::encode(bytes)
+}
 ```
+
+**Integration with YubiKey**: The crypto module accepts a pre-computed `SharedSecret` from YubiKey ECDH operations. This separation keeps YubiKey-specific code in the `piv` module while the `crypto` module handles key derivation and symmetric encryption.
 
 ### Module: `keyring`
 
@@ -590,7 +568,15 @@ impl KeyringManager {
 
 ## PIN Entry via Pinentry
 
-Since `piv-keyring-unlock` runs as a systemd service without a TTY, PIN collection is delegated to the `pinentry` program (from GnuPG). This provides:
+PIN collection is **conditionally** delegated to the `pinentry` program based on the key's `PinPolicy`:
+
+| PinPolicy | Behavior |
+|-----------|----------|
+| `Never` | No PIN prompt - ECDH proceeds without authentication |
+| `Once` | PIN prompted once per session via pinentry |
+| `Always` | PIN prompted before each ECDH operation via pinentry |
+
+When PIN is required, pinentry provides:
 
 - Secure PIN entry via GUI (pinentry-gtk, pinentry-qt) or curses fallback
 - Integration with desktop environments
@@ -662,60 +648,55 @@ The program searches for pinentry in this order:
 5. `pinentry-curses` (terminal fallback)
 6. `pinentry` (system default)
 
-### Environment Variables
-
-For GUI pinentry to work under systemd:
-- `DISPLAY` must be set (for X11)
-- `WAYLAND_DISPLAY` must be set (for Wayland)
-- These are typically inherited from the user session
-
 ## Security Considerations
 
 ### Memory Handling
 
-All sensitive data uses `zeroize`:
+All sensitive data uses `zeroize`. See `crypto-module.md` for details on secure memory handling.
 
 ```rust
 use zeroize::{Zeroize, Zeroizing};
 
 // Master key is automatically zeroized on drop
-let master_key: MasterKey = decrypt_master_key(...)?;
+let master_key: MasterKey = decrypt_with_shared_secret(&encrypted, &shared_secret)?;
 
 // Secret values are automatically zeroized on drop
-let secret: SecretValue = decrypt_secret(...)?;
+let secret: SecretValue = decrypt_secret(&master_key, secret_id, version, &encrypted)?;
 ```
 
 ### AAD Construction
 
-For each secret, the AAD is constructed as:
-
-```rust
-fn build_aad(secret_id: &str, version: u32) -> Vec<u8> {
-    let mut aad = secret_id.as_bytes().to_vec();
-    aad.extend_from_slice(&version.to_be_bytes());
-    aad
-}
-```
-
-This ensures:
-1. Ciphertexts cannot be swapped between secrets
-2. Old versions cannot be replayed after update
+See `crypto-module.md` for AAD implementation details. The AAD binds each secret's ciphertext to its `secret_id` and `version`, preventing:
+1. Ciphertexts from being swapped between secrets
+2. Old versions from being replayed after update
 
 ### PIN Security
 
-- PINs are collected via `pinentry` (secure input, not echoed)
+- **Conditional prompting**: PINs are only collected when the key's `PinPolicy` requires it (not `Never`)
+- When required, PINs are collected via `pinentry` (secure input, not echoed)
 - PINs are never stored or logged
 - PINs are zeroized from memory immediately after YubiKey authentication
 - PIN transmission to YubiKey occurs over PC/SC (local, not network)
 - After 3 failed PIN attempts, YubiKey locks (hardware enforced)
+
+### Touch Notification
+
+When a key requires physical touch (`TouchPolicy::Always` or `TouchPolicy::Cached`):
+- A desktop notification is sent via D-Bus (org.freedesktop.Notifications) before the ECDH operation
+- Notification uses critical urgency to ensure visibility
+- Notification is dismissed after successful touch
+- If D-Bus is unavailable, operation proceeds without notification (graceful degradation)
+
+See `piv-management.md` for the `notify` module specification.
 
 ### Threat Analysis
 
 | Threat | Mitigation |
 |--------|------------|
 | **Vault file stolen** | Useless without physical YubiKey |
-| **YubiKey stolen** | PIN required; 3 attempts then lock |
-| **Both stolen** | Attacker has 3 PIN guesses |
+| **YubiKey stolen (with PIN)** | PIN required; 3 attempts then lock |
+| **YubiKey stolen (no PIN)** | Physical possession grants access - use touch policy for additional protection |
+| **Both stolen** | Attacker has 3 PIN guesses (if PIN enabled) |
 | **Memory forensics** | All secrets zeroized after use |
 | **Ciphertext swapping** | AAD includes secret ID |
 | **Version rollback** | AAD includes version counter |
@@ -732,6 +713,8 @@ This ensures:
 ## Error Handling
 
 ```rust
+use crate::piv::Serial;
+
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
     #[error("Vault not found at {0}")]
@@ -747,7 +730,7 @@ pub enum VaultError {
     UnsupportedVersion(u32, u32),
 
     #[error("Device {0} not found in vault")]
-    DeviceNotFound(u32),
+    DeviceNotFound(Serial),
 
     #[error("Secret '{0}' not found in vault")]
     SecretNotFound(String),
@@ -762,45 +745,16 @@ pub enum VaultError {
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum CryptoError {
-    #[error("Decryption failed (wrong key or corrupted data)")]
-    DecryptionFailed,
-
-    #[error("Invalid public key")]
-    InvalidPublicKey,
-
-    #[error("Invalid ciphertext format")]
-    InvalidCiphertext,
-
-    #[error("Wrong PIN ({attempts_remaining} attempts remaining)")]
-    WrongPin { attempts_remaining: u8 },
-
-    #[error("PIN is locked")]
-    PinLocked,
-
-    #[error("YubiKey error: {0}")]
-    YubiKey(String),
-}
+// CryptoError is defined in crypto-module.md
+// PIN-related errors (WrongPin, PinLocked) are in PivError (see piv-management.md)
 ```
 
 ## Dependencies
 
+Cryptographic dependencies are specified in `crypto-module.md`. Additional dependencies for vault and pinentry:
+
 ```toml
 [dependencies]
-# Cryptography
-p256 = { version = "0.13", features = ["ecdh"] }
-aes-gcm = "0.10"
-hkdf = "0.12"
-sha2 = "0.10"
-rand = "0.8"
-
-# Security
-zeroize = { version = "1.7", features = ["zeroize_derive"] }
-
-# YubiKey
-yubikey = "0.8"
-
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -812,11 +766,581 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "1.0"
 
 # Encoding
-base64 = "0.21"
+hex = "0.4"
 
 # Async runtime (for pinentry communication)
 tokio = { version = "1", features = ["process", "io-util"] }
 ```
+
+See also:
+- `crypto-module.md` for cryptographic dependencies (p256, aes-gcm, hkdf, sha2, rand, zeroize, base64)
+- `piv-management.md` for YubiKey and notification dependencies (yubikey, zbus)
+
+## Secret Actions
+
+Secrets can have **actions** associated with them that define how the secret is used when unlocked. This allows the `unlock` command to decrypt all configured secrets and execute their associated actions in sequence.
+
+### Action Types
+
+| Type | Description | Use Case |
+|------|-------------|----------|
+| `unlock-keyring` | Unlock a GNOME Keyring collection | Login keyring, custom collections |
+| `run-cmd` | Execute a command with secret on stdin | SSH agent, GPG agent, custom scripts |
+
+### Vault Schema Extension
+
+Each secret entry gains an optional `action` field:
+
+```json
+{
+  "secrets": {
+    "gnome-keyring": {
+      "description": "GNOME Keyring login password",
+      "created_at": "2026-01-18T12:00:00Z",
+      "modified_at": "2026-01-18T12:00:00Z",
+      "version": 1,
+      "nonce": "dW5pcXVlbm9uY2Ux",
+      "ciphertext": "c2VjcmV0X2RhdGFfaGVyZQ==",
+      "action": {
+        "type": "unlock-keyring",
+        "collection": "login"
+      }
+    },
+    "ssh/id_ed25519": {
+      "description": "SSH key passphrase",
+      "created_at": "2026-01-18T13:00:00Z",
+      "modified_at": "2026-01-18T15:00:00Z",
+      "version": 3,
+      "nonce": "dW5pcXVlbm9uY2Uy",
+      "ciphertext": "c3NoX3Bhc3NwaHJhc2U=",
+      "action": {
+        "type": "run-cmd",
+        "command": ["ssh-add", "/home/user/.ssh/id_ed25519"]
+      }
+    },
+    "gpg-passphrase": {
+      "description": "GPG key passphrase",
+      "created_at": "2026-01-18T14:00:00Z",
+      "modified_at": "2026-01-18T14:00:00Z",
+      "version": 1,
+      "nonce": "dW5pcXVlbm9uY2Uz",
+      "ciphertext": "Z3BnX3Bhc3NwaHJhc2U="
+    }
+  }
+}
+```
+
+### Action Data Structures
+
+```rust
+use serde::{Deserialize, Serialize};
+
+/// Action to perform when a secret is unlocked
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum SecretAction {
+    /// Unlock a GNOME Keyring collection
+    UnlockKeyring {
+        /// Collection name (e.g., "login", "default", or custom name)
+        collection: String,
+    },
+    /// Run a command with the secret written to stdin
+    RunCmd {
+        /// Command and arguments to execute
+        command: Vec<String>,
+    },
+}
+
+/// Extended secret entry with optional action
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecretEntry {
+    pub description: String,
+    pub created_at: DateTime<Utc>,
+    pub modified_at: DateTime<Utc>,
+    pub version: u32,
+    pub nonce: String,
+    pub ciphertext: String,
+    /// Optional action to perform when this secret is unlocked
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<SecretAction>,
+}
+```
+
+### Keyring Unlock Implementation
+
+The `unlock-keyring` action uses `gnome-keyring-daemon --unlock` for non-interactive unlock:
+
+```rust
+use std::process::Stdio;
+use tokio::process::Command;
+use tokio::io::AsyncWriteExt;
+use tracing::{info, warn, error};
+
+/// Result of a keyring unlock attempt
+#[derive(Debug)]
+pub enum KeyringUnlockResult {
+    /// Successfully unlocked the collection
+    Success,
+    /// Collection was already unlocked
+    AlreadyUnlocked,
+    /// Wrong password provided
+    WrongPassword,
+    /// gnome-keyring-daemon not running or not found
+    DaemonUnavailable,
+    /// Other error occurred
+    Error(String),
+}
+
+/// Unlock a GNOME Keyring collection using gnome-keyring-daemon
+///
+/// This spawns `gnome-keyring-daemon --unlock` and writes the password to stdin.
+/// The daemon reads the password and unlocks the login keyring.
+///
+/// # Arguments
+/// * `password` - The keyring password (zeroized after use)
+/// * `collection` - Collection name (currently only "login" is supported via daemon)
+///
+/// # Returns
+/// * `KeyringUnlockResult` indicating success or failure mode
+pub async fn unlock_keyring(
+    password: &[u8],
+    collection: &str,
+) -> KeyringUnlockResult {
+    // The gnome-keyring-daemon --unlock only supports the login keyring
+    // For other collections, we'd need D-Bus Secret Service API with interactive prompt
+    if collection != "login" {
+        warn!(
+            collection = %collection,
+            "Non-login collection specified; gnome-keyring-daemon only supports login keyring"
+        );
+    }
+
+    // Check if daemon is available
+    let daemon_path = match which::which("gnome-keyring-daemon") {
+        Ok(path) => path,
+        Err(_) => {
+            error!("gnome-keyring-daemon not found in PATH");
+            return KeyringUnlockResult::DaemonUnavailable;
+        }
+    };
+
+    // Spawn the daemon with --unlock flag
+    let mut child = match Command::new(daemon_path)
+        .arg("--unlock")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => {
+            error!(error = %e, "Failed to spawn gnome-keyring-daemon");
+            return KeyringUnlockResult::Error(format!("spawn failed: {}", e));
+        }
+    };
+
+    // Write password to stdin and close it
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(e) = stdin.write_all(password).await {
+            error!(error = %e, "Failed to write password to daemon stdin");
+            return KeyringUnlockResult::Error(format!("stdin write failed: {}", e));
+        }
+        // stdin is dropped here, closing the pipe
+    }
+
+    // Wait for daemon to complete
+    match child.wait().await {
+        Ok(status) => {
+            if status.success() {
+                info!(collection = %collection, "Keyring unlocked successfully");
+                KeyringUnlockResult::Success
+            } else {
+                // Non-zero exit typically means wrong password or already unlocked
+                // gnome-keyring-daemon doesn't distinguish these well
+                warn!(
+                    collection = %collection,
+                    exit_code = ?status.code(),
+                    "gnome-keyring-daemon exited with non-zero status"
+                );
+                KeyringUnlockResult::WrongPassword
+            }
+        }
+        Err(e) => {
+            error!(error = %e, "Failed to wait for gnome-keyring-daemon");
+            KeyringUnlockResult::Error(format!("wait failed: {}", e))
+        }
+    }
+}
+```
+
+### Command Execution Implementation
+
+The `run-cmd` action executes a command and writes the secret to its stdin:
+
+```rust
+use std::process::Stdio;
+use tokio::process::Command;
+use tokio::io::AsyncWriteExt;
+use tracing::{info, warn, error, debug};
+
+/// Result of command execution
+#[derive(Debug)]
+pub struct CmdResult {
+    /// Whether the command succeeded (exit code 0)
+    pub success: bool,
+    /// Exit code if available
+    pub exit_code: Option<i32>,
+    /// Stderr output (for error reporting)
+    pub stderr: String,
+}
+
+/// Execute a command with the secret written to its stdin
+///
+/// The secret is written to the command's stdin, then stdin is closed.
+/// The command runs without a timeout (waits indefinitely for completion).
+///
+/// # Arguments
+/// * `command` - Command and arguments to execute (first element is the program)
+/// * `secret` - Secret value to write to stdin (zeroized after use)
+///
+/// # Returns
+/// * `Ok(CmdResult)` with execution result
+/// * `Err` if the command couldn't be spawned
+pub async fn run_command_with_secret(
+    command: &[String],
+    secret: &[u8],
+) -> Result<CmdResult, std::io::Error> {
+    if command.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "command cannot be empty",
+        ));
+    }
+
+    let program = &command[0];
+    let args = &command[1..];
+
+    debug!(
+        program = %program,
+        args = ?args,
+        "Executing command with secret on stdin"
+    );
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())  // Don't capture stdout
+        .stderr(Stdio::piped()) // Capture stderr for error reporting
+        .spawn()?;
+
+    // Write secret to stdin
+    if let Some(mut stdin) = child.stdin.take() {
+        // Write the secret followed by newline (many programs expect this)
+        stdin.write_all(secret).await?;
+        stdin.write_all(b"\n").await?;
+        // stdin is dropped here, closing the pipe (sends EOF)
+    }
+
+    // Wait for command to complete (no timeout)
+    let output = child.wait_with_output().await?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let exit_code = output.status.code();
+    let success = output.status.success();
+
+    if success {
+        info!(program = %program, "Command completed successfully");
+    } else {
+        warn!(
+            program = %program,
+            exit_code = ?exit_code,
+            stderr = %stderr,
+            "Command failed"
+        );
+    }
+
+    Ok(CmdResult {
+        success,
+        exit_code,
+        stderr,
+    })
+}
+```
+
+### Unlock Command
+
+The main `unlock` command decrypts all secrets with actions and executes them sequentially.
+
+**With PIN policy (default):**
+
+```
+$ piv-keyring-unlock unlock
+
+Found: Primary YubiKey (12345678)
+PIN Policy: Once
+
+[Pinentry dialog: "Enter PIN for YubiKey 12345678"]
+
+Decrypting master key...
+Executing 2 configured actions:
+
+  [1/2] gnome-keyring (unlock-keyring: login)
+        ✓ Keyring unlocked
+
+  [2/2] ssh/id_ed25519 (run-cmd: ssh-add)
+        ✓ Command completed (exit 0)
+
+Unlock complete: 2 succeeded, 0 failed
+```
+
+**Without PIN (PinPolicy::Never) but with touch:**
+
+```
+$ piv-keyring-unlock unlock
+
+Found: Primary YubiKey (12345678)
+PIN Policy: Never
+Touch Policy: Always
+
+[Desktop notification: "YubiKey Touch Required - Touch your YubiKey to unlock secrets"]
+
+Decrypting master key...
+Executing 2 configured actions:
+
+  [1/2] gnome-keyring (unlock-keyring: login)
+        ✓ Keyring unlocked
+
+  [2/2] ssh/id_ed25519 (run-cmd: ssh-add)
+        ✓ Command completed (exit 0)
+
+Unlock complete: 2 succeeded, 0 failed
+```
+
+**Error handling**: Failures are logged but do not stop execution of remaining actions (silent failure + log pattern).
+
+### CLI Commands
+
+#### `piv-keyring-unlock unlock`
+
+Execute all configured actions by decrypting their secrets.
+
+**Options:**
+- `--dry-run` - Show what would be executed without actually running anything
+
+```
+$ piv-keyring-unlock unlock --dry-run
+
+Found: Primary YubiKey (12345678)
+
+Dry run - the following actions would be executed:
+
+  [1/2] gnome-keyring
+        Action: unlock-keyring
+        Collection: login
+
+  [2/2] ssh/id_ed25519
+        Action: run-cmd
+        Command: ssh-add /home/user/.ssh/id_ed25519
+
+  [skip] gpg-passphrase
+         No action configured
+
+2 actions would be executed, 1 secret has no action
+```
+
+#### `piv-keyring-unlock secret set-action <id> <type> [args...]`
+
+Configure an action for a secret.
+
+```
+# Set keyring unlock action
+$ piv-keyring-unlock secret set-action gnome-keyring unlock-keyring login
+Action set: unlock-keyring (collection: login)
+
+# Set command action
+$ piv-keyring-unlock secret set-action ssh/id_ed25519 run-cmd ssh-add ~/.ssh/id_ed25519
+Action set: run-cmd (command: ssh-add ~/.ssh/id_ed25519)
+
+# Remove action
+$ piv-keyring-unlock secret set-action gpg-passphrase none
+Action removed from secret "gpg-passphrase"
+```
+
+#### `piv-keyring-unlock secret show <id>`
+
+Show secret details including its action (without decrypting the secret value).
+
+```
+$ piv-keyring-unlock secret show gnome-keyring
+
+Secret: gnome-keyring
+  Description: GNOME Keyring login password
+  Created: 2026-01-18 12:00:00 UTC
+  Modified: 2026-01-18 12:00:00 UTC
+  Version: 1
+
+  Action: unlock-keyring
+    Collection: login
+```
+
+### Library API
+
+```rust
+/// Action execution engine
+pub struct ActionExecutor {
+    /// Whether to actually execute or just simulate (dry-run)
+    dry_run: bool,
+}
+
+/// Result of executing a single action
+#[derive(Debug)]
+pub struct ActionResult {
+    /// Secret ID this action belongs to
+    pub secret_id: String,
+    /// Whether the action succeeded
+    pub success: bool,
+    /// Human-readable status message
+    pub message: String,
+}
+
+/// Summary of all action executions
+#[derive(Debug)]
+pub struct UnlockSummary {
+    /// Results for each executed action
+    pub results: Vec<ActionResult>,
+    /// Number of secrets skipped (no action configured)
+    pub skipped: usize,
+}
+
+impl ActionExecutor {
+    /// Create a new executor
+    pub fn new(dry_run: bool) -> Self;
+
+    /// Execute a single action with its decrypted secret
+    pub async fn execute_action(
+        &self,
+        secret_id: &str,
+        action: &SecretAction,
+        secret_value: &SecretValue,
+    ) -> ActionResult;
+
+    /// Execute all configured actions from the vault
+    ///
+    /// Secrets are processed in the order they appear in the vault.
+    /// Secrets without actions are skipped silently.
+    /// Failures are logged but don't stop subsequent actions.
+    pub async fn execute_all(
+        &self,
+        vault: &Vault,
+        master_key: &MasterKey,
+    ) -> UnlockSummary;
+}
+```
+
+### Execution Order
+
+Actions are executed in the order secrets appear in the vault's `secrets` HashMap. Since JSON object key order is not guaranteed, and users may want specific ordering (e.g., unlock keyring before SSH agent), a future enhancement could add an `order` field or use an array instead.
+
+For the initial implementation:
+1. Secrets are processed in iteration order (effectively arbitrary but deterministic per-run)
+2. Each action is executed to completion before the next begins
+3. Failures do not halt execution of remaining actions
+
+### Security Considerations
+
+**Secret Handling:**
+- Decrypted secrets are passed to stdin, not command-line arguments (prevents `ps aux` exposure)
+- Secrets are zeroized from memory immediately after being written to stdin
+- The secret value is followed by a newline then EOF (stdin close)
+
+**Command Execution:**
+- Commands run with the same privileges as `piv-keyring-unlock`
+- Stdout is discarded; stderr is captured for error reporting
+- No shell interpretation - commands are executed directly via `execve()`
+- Command arguments are passed as-is (no template substitution or shell expansion)
+
+**Failure Isolation:**
+- Each action runs independently
+- One action's failure doesn't affect others
+- All failures are logged for post-mortem analysis
+
+**Dry-Run Safety:**
+- `--dry-run` never decrypts secrets
+- `--dry-run` never executes commands
+- Shows exactly what would happen without side effects
+
+### Error Types
+
+```rust
+#[derive(Debug, thiserror::Error)]
+pub enum ActionError {
+    #[error("No action configured for secret '{0}'")]
+    NoAction(String),
+
+    #[error("Failed to unlock keyring: {0}")]
+    KeyringUnlock(String),
+
+    #[error("Command execution failed: {0}")]
+    CommandFailed(String),
+
+    #[error("Command not found: {0}")]
+    CommandNotFound(String),
+
+    #[error("Invalid action configuration: {0}")]
+    InvalidConfig(String),
+}
+```
+
+### Example Configurations
+
+**Minimal: Just keyring unlock**
+```json
+{
+  "secrets": {
+    "keyring-password": {
+      "description": "GNOME Keyring password",
+      "action": {
+        "type": "unlock-keyring",
+        "collection": "login"
+      }
+    }
+  }
+}
+```
+
+**Full workstation setup**
+```json
+{
+  "secrets": {
+    "keyring-password": {
+      "description": "GNOME Keyring login password",
+      "action": {
+        "type": "unlock-keyring",
+        "collection": "login"
+      }
+    },
+    "ssh-work": {
+      "description": "Work SSH key passphrase",
+      "action": {
+        "type": "run-cmd",
+        "command": ["ssh-add", "/home/user/.ssh/id_work"]
+      }
+    },
+    "ssh-personal": {
+      "description": "Personal SSH key passphrase",
+      "action": {
+        "type": "run-cmd",
+        "command": ["ssh-add", "/home/user/.ssh/id_personal"]
+      }
+    },
+    "backup-encryption": {
+      "description": "Backup encryption passphrase"
+    }
+  }
+}
+```
+
+Note: The `backup-encryption` secret has no action - it's stored for manual retrieval via `secret get` but not auto-executed during `unlock`.
 
 ## Future Considerations
 
@@ -824,5 +1348,8 @@ tokio = { version = "1", features = ["process", "io-util"] }
 2. **Secret metadata**: Tags, categories for organizing secrets
 3. **Secret expiry**: Optional expiration dates with warnings
 4. **Audit log**: Track access and modifications
-5. **Systemd integration**: Socket activation for PAM integration
-6. **Secret sharing**: Shamir's secret sharing across multiple YubiKeys
+5. **Secret sharing**: Shamir's secret sharing across multiple YubiKeys
+6. **Action ordering**: Explicit ordering field for action execution sequence
+7. **Parallel execution**: Optional `--parallel` flag for concurrent action execution
+8. **Action conditions**: Only run action if certain conditions are met (e.g., process not running)
+9. **D-Bus keyring unlock**: Use Secret Service API for non-login collections when interactive prompts are acceptable
