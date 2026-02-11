@@ -13,3 +13,15 @@ The spec's `RUN rustup default stable` installs the Rust toolchain into `/root/.
 `podman-compose` creates a pod by default, which conflicts with `userns_mode: keep-id` (`--userns and --pod cannot be set together`).
 
 **Fix:** Added `x-podman: in_pod: false` at the top of `dev/compose.yaml` to disable pod creation.
+
+## Task 1.6: Container runtime fixes
+
+### compose.yaml: writable CARGO_HOME via named volume
+
+The Containerfile sets `CARGO_HOME=/opt/cargo` with read-only permissions (`a+rX`). At runtime, cargo needs to write git checkouts and registry caches to `$CARGO_HOME`, causing "Permission denied" errors.
+
+**Fix:** Added `CARGO_HOME=/workspace/.cargo` environment variable and a `cargo-cache` named volume mounted at `/workspace/.cargo` to provide a persistent, writable cargo cache. The toolchain binaries in `/opt/cargo/bin` remain accessible via PATH.
+
+### Build failure: upstream dependency breakage (not a container issue)
+
+`primefield v0.14.0-pre.6` (transitive dependency of `yubikey`) has type mismatches with current `crypto-bigint`/`ctutils`. The same failure occurs on the host. Not a container environment issue.

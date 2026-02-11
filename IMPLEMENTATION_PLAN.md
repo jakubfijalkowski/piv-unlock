@@ -1,6 +1,6 @@
 # Implementation Plan
 
-## [ ] Phase 1: Development Environment Infrastructure
+## [x] Phase 1: Development Environment Infrastructure
 
 Implements the podman-based development environment specified in `specs/dev-environment.md`. After this phase, a developer can run `just build-image` followed by `just dev` to get an interactive Claude Code session inside a fully-configured container with YubiKey access, git integration, and Rust toolchain.
 
@@ -175,7 +175,7 @@ clean:
 
 ---
 
-### [ ] Task 1.6: Verify container functionality
+### [x] Task 1.6: Verify container functionality
 
 **Description:** Verify that the container environment works end-to-end for the core development workflows: building the Rust project, running tests, and verifying git configuration.
 
