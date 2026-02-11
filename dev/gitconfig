@@ -1,0 +1,8 @@
+[include]
+    path = ~/.gitconfig
+
+[credential]
+    helper = store --file ~/.local/share/dev/piv-tokens
+
+[url "https://github.com/"]
+    insteadOf = git@github.com:

@@ -40,7 +40,7 @@ WORKDIR /workspace
 
 ---
 
-### [ ] Task 1.2: Create `dev/gitconfig`
+### [x] Task 1.2: Create `dev/gitconfig`
 
 **Description:** Create the static git configuration file that is bind-mounted into the container and used as `GIT_CONFIG_GLOBAL`. It includes the host's `~/.gitconfig` for user identity, configures the credential store helper to use the PAT tokens file at `~/.local/share/dev/piv-tokens`, and rewrites SSH GitHub URLs to HTTPS so no SSH agent forwarding is needed inside the container.
 
