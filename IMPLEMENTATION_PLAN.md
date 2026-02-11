@@ -68,7 +68,7 @@ WORKDIR /workspace
 
 ---
 
-### [ ] Task 1.3: Create `dev/compose.yaml`
+### [x] Task 1.3: Create `dev/compose.yaml`
 
 **Description:** Create the podman-compose service definition. Defines a single `dev` service with: build context pointing at the repo root, the Containerfile path, the `piv-keyring-unlock-dev` image name, `userns_mode: keep-id` for UID mapping, `init: true` for signal handling, interactive TTY settings, environment variables (`TERM`, `GIT_CONFIG_GLOBAL`), and volume mounts for the workspace, host gitconfig, Claude Code config, PAT tokens, and the pcscd socket.
 
