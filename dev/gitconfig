@@ -1,6 +1,18 @@
 [include]
     path = ~/.gitconfig
 
+[core]
+    pager = cat
+
+[commit]
+    gpgsign = false
+
+[tag]
+    gpgsign = false
+
+[interactive]
+    diffFilter =
+
 [credential]
     helper = store --file ~/.local/share/dev/piv-tokens
 

@@ -20,4 +20,7 @@ ENV PATH="/opt/cargo/bin:${PATH}"
 # Claude Code
 RUN npm install -g @anthropic-ai/claude-code
 
+# Home directory for container user (writable by any UID via userns keep-id)
+RUN mkdir -m 0777 -p /home/dev
+
 WORKDIR /workspace
