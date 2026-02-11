@@ -106,7 +106,7 @@ services:
 
 ---
 
-### [ ] Task 1.4: Create `justfile`
+### [x] Task 1.4: Create `justfile`
 
 **Description:** Create the justfile at the repository root as the developer-facing command interface. Defines six recipes: `build-image` (build the container image), `dev` (launch interactive Claude Code session with `--dangerously-skip-permissions`), `shell` (launch interactive bash shell), `build` (one-shot `cargo build` inside container), `test` (one-shot `cargo test` inside container), and `clean` (remove image and build artifacts).
 
