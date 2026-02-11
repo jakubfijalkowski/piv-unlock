@@ -287,6 +287,9 @@ pub fn encrypt_for_pubkey(
 /// This separation allows the private key to remain secure in hardware
 /// while the crypto module handles key derivation and symmetric decryption.
 ///
+/// Internally, the raw 32-byte x-coordinate is extracted from the
+/// `SharedSecret` via `.raw_secret_bytes()` and fed into HKDF-SHA256.
+///
 /// # Arguments
 /// * `encrypted` - ECIES encrypted data structure
 /// * `shared_secret` - Pre-computed ECDH shared secret (32 bytes)
@@ -334,16 +337,30 @@ The second stage uses AES-256-GCM directly with the master key for encrypting in
 | Nonce Size | 96 bits (12 bytes) | Standard GCM nonce |
 | Nonce Generation | Random | Fresh nonce per encryption |
 | Tag Size | 128 bits (16 bytes) | Full GCM tag |
-| AAD | secret_id \|\| version (big-endian u32) | Prevents swapping/replay |
+| AAD | secret_id \|\| version (big-endian u32) \|\| action_json | Prevents swapping/replay/action tampering |
 
 ### AAD Construction
 
-The AAD binds each ciphertext to its identity and version:
+The AAD binds each ciphertext to its identity, version, and action configuration:
 
 ```rust
-fn build_aad(secret_id: &str, version: u32) -> Vec<u8> {
+fn build_aad(secret_id: &str, version: u32, action: Option<&SecretAction>) -> Vec<u8> {
     let mut aad = secret_id.as_bytes().to_vec();
     aad.extend_from_slice(&version.to_be_bytes());
+    // Include action in AAD to prevent action substitution attacks.
+    // An attacker who can modify vault.json could otherwise change
+    // a secret's action (e.g., from unlock-keyring to run-cmd) without
+    // detection. The canonical JSON serialization of the action is used.
+    match action {
+        Some(action) => {
+            aad.push(0x01); // tag: action present
+            let action_json = serde_json::to_string(action).expect("action serializes");
+            aad.extend_from_slice(action_json.as_bytes());
+        }
+        None => {
+            aad.push(0x00); // tag: no action
+        }
+    }
     aad
 }
 ```
@@ -352,19 +369,23 @@ This ensures:
 - Ciphertexts cannot be swapped between different secrets
 - Old versions cannot be replayed after an update
 - Modifications to secret_id or version will cause decryption to fail
+- Action configuration cannot be tampered with without re-encryption
+
+**Consequence:** Changing a secret's action requires re-encrypting the secret (the `set-action` command decrypts and re-encrypts the secret with updated AAD).
 
 ### Public API
 
 ```rust
 /// Encrypt a secret value using AES-256-GCM with the master key.
 ///
-/// The secret_id and version are included as AAD to prevent ciphertext
-/// swapping and version rollback attacks.
+/// The secret_id, version, and action are included as AAD to prevent
+/// ciphertext swapping, version rollback, and action substitution attacks.
 ///
 /// # Arguments
 /// * `master_key` - 32-byte AES-256 key
 /// * `secret_id` - Unique identifier for this secret (e.g., "gnome-keyring")
 /// * `version` - Version counter for this secret (incremented on updates)
+/// * `action` - Optional action configuration (included in AAD)
 /// * `plaintext` - Secret data to encrypt
 ///
 /// # Returns
@@ -377,18 +398,20 @@ pub fn encrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
     version: u32,
+    action: Option<&SecretAction>,
     plaintext: &[u8],
 ) -> Result<EncryptedSecret, CryptoError>;
 
 /// Decrypt a secret value using AES-256-GCM with the master key.
 ///
-/// The secret_id and version must match the values used during encryption,
-/// or decryption will fail (AAD mismatch).
+/// The secret_id, version, and action must match the values used during
+/// encryption, or decryption will fail (AAD mismatch).
 ///
 /// # Arguments
 /// * `master_key` - 32-byte AES-256 key
 /// * `secret_id` - Unique identifier for this secret
 /// * `version` - Version counter for this secret
+/// * `action` - Optional action configuration (must match encryption-time value)
 /// * `encrypted` - Encrypted secret data
 ///
 /// # Returns
@@ -403,6 +426,7 @@ pub fn decrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
     version: u32,
+    action: Option<&SecretAction>,
     encrypted: &EncryptedSecret,
 ) -> Result<SecretValue, CryptoError>;
 ```
@@ -502,6 +526,23 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 // Intermediate buffers in crypto operations are zeroized after use
 ```
 
+### Memory Protection (mlock)
+
+To prevent sensitive data from being written to swap or included in core dumps, the following protections are applied:
+
+**Process-level (applied once at startup):**
+- `prctl(PR_SET_DUMPABLE, 0)` — prevents ptrace attachment and core dump generation
+- `madvise(MADV_DONTDUMP)` is used on all sensitive allocations
+
+**Per-allocation (applied to sensitive buffers):**
+- `MasterKey` and `SecretValue` buffers are locked into physical memory via `mlock()` to prevent paging to swap
+- PIN buffers collected from pinentry are `mlock()`'d before use and `munlock()`'d after zeroization
+- Intermediate HKDF-derived AES keys are stack-allocated and zeroized; `mlock()` is not required for short-lived stack values on `mlockall`-free systems, but the process-level `PR_SET_DUMPABLE=0` prevents their exposure via core dumps
+
+**Implementation notes:**
+- `mlock()` may fail if the user's `RLIMIT_MEMLOCK` is too low; the application should log a warning and continue (defense-in-depth, not a hard requirement)
+- On Linux, the default `RLIMIT_MEMLOCK` is typically 64 KB, which is sufficient for the small buffers used here
+
 ### Constant-Time Operations
 
 The p256 and aes-gcm crates use constant-time implementations to prevent timing side-channels:
@@ -568,10 +609,11 @@ fn test_secret_roundtrip() {
     let master_key = generate_master_key();
     let secret_id = "gnome-keyring";
     let version = 1u32;
+    let action = Some(SecretAction::UnlockKeyring { collection: "login".into() });
     let plaintext = b"my-secret-password";
 
-    let encrypted = encrypt_secret(&master_key, secret_id, version, plaintext).unwrap();
-    let decrypted = decrypt_secret(&master_key, secret_id, version, &encrypted).unwrap();
+    let encrypted = encrypt_secret(&master_key, secret_id, version, action.as_ref(), plaintext).unwrap();
+    let decrypted = decrypt_secret(&master_key, secret_id, version, action.as_ref(), &encrypted).unwrap();
 
     assert_eq!(plaintext, &decrypted[..]);
 }
@@ -585,14 +627,32 @@ fn test_aad_prevents_swapping() {
     let master_key = generate_master_key();
 
     // Encrypt secret A
-    let encrypted_a = encrypt_secret(&master_key, "secret-a", 1, b"value-a").unwrap();
+    let encrypted_a = encrypt_secret(&master_key, "secret-a", 1, None, b"value-a").unwrap();
 
     // Try to decrypt with wrong secret_id - should fail
-    let result = decrypt_secret(&master_key, "secret-b", 1, &encrypted_a);
+    let result = decrypt_secret(&master_key, "secret-b", 1, None, &encrypted_a);
     assert!(matches!(result, Err(CryptoError::DecryptionFailed)));
 
     // Try to decrypt with wrong version - should fail
-    let result = decrypt_secret(&master_key, "secret-a", 2, &encrypted_a);
+    let result = decrypt_secret(&master_key, "secret-a", 2, None, &encrypted_a);
+    assert!(matches!(result, Err(CryptoError::DecryptionFailed)));
+}
+
+#[test]
+fn test_aad_prevents_action_substitution() {
+    let master_key = generate_master_key();
+    let action_keyring = Some(SecretAction::UnlockKeyring { collection: "login".into() });
+    let action_cmd = Some(SecretAction::RunCmd { command: vec!["malicious".into()] });
+
+    // Encrypt with keyring action
+    let encrypted = encrypt_secret(&master_key, "secret-a", 1, action_keyring.as_ref(), b"value").unwrap();
+
+    // Decrypt with different action - should fail
+    let result = decrypt_secret(&master_key, "secret-a", 1, action_cmd.as_ref(), &encrypted);
+    assert!(matches!(result, Err(CryptoError::DecryptionFailed)));
+
+    // Decrypt with no action - should also fail
+    let result = decrypt_secret(&master_key, "secret-a", 1, None, &encrypted);
     assert!(matches!(result, Err(CryptoError::DecryptionFailed)));
 }
 ```
@@ -635,7 +695,7 @@ fn encrypt_master_key_for_device(
 fn decrypt_master_key_with_yubikey(
     piv: &PivManager,
     yubikey: &mut YubiKey,
-    pin: &[u8],
+    pin: Option<&[u8]>,
     encrypted: &EciesEncryptedData,
 ) -> Result<MasterKey, Error> {
     // Parse ephemeral public key from encrypted data

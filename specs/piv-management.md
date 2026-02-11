@@ -237,6 +237,9 @@ pub struct PivConfig {
     pub pin_policy: PinPolicy,
     /// Touch policy for generated keys (default: Never)
     pub touch_policy: TouchPolicy,
+    /// Timeout in seconds for touch operations (default: 15)
+    /// Can be overridden via `--touch-timeout` CLI flag.
+    pub touch_timeout_secs: u64,
 }
 
 impl Default for PivConfig {
@@ -245,6 +248,7 @@ impl Default for PivConfig {
             slot: RetiredSlotId::R1,
             pin_policy: PinPolicy::Once,
             touch_policy: TouchPolicy::Never,
+            touch_timeout_secs: 15,
         }
     }
 }
@@ -313,14 +317,15 @@ impl PivManager {
     /// Perform ECDH key agreement using YubiKey's private key
     ///
     /// Internally calls `piv::decrypt_data()` with the ephemeral public key.
-    /// PIN is only required if the key's PinPolicy is not `Never`.
-    /// If TouchPolicy requires touch, a desktop notification is sent before the operation.
+    /// If a PIN is required by policy, callers should provide it in `pin`.
+    ///
+    /// This method does not manage user interaction concerns (notifications or prompts).
+    /// If TouchPolicy requires touch, this call blocks until touch is completed.
     ///
     /// # Arguments
     /// * `yubikey` - Open YubiKey device
-    /// * `pin` - User PIN for authentication (None if PinPolicy::Never)
+    /// * `pin` - User PIN for authentication (None when PIN is not required)
     /// * `ephemeral_pubkey` - Other party's public key for ECDH
-    /// * `slot_info` - Slot metadata to determine PIN/touch requirements
     ///
     /// # Returns
     /// Shared secret for use with `crypto::decrypt_with_shared_secret()`
@@ -329,7 +334,6 @@ impl PivManager {
         yubikey: &mut YubiKey,
         pin: Option<&[u8]>,
         ephemeral_pubkey: &PublicKey,
-        slot_info: &SlotInfo,
     ) -> Result<SharedSecret, PivError>;
 
     /// Change PIN on a YubiKey
@@ -421,7 +425,7 @@ let notification_id = if slot_info.touch_policy != TouchPolicy::Never {
 };
 
 // Perform ECDH (blocks waiting for touch if required)
-let shared_secret = piv_manager.ecdh(yubikey, pin, ephemeral_pk, &slot_info)?;
+let shared_secret = piv_manager.ecdh(yubikey, pin, ephemeral_pk)?;
 
 // Close notification after successful touch
 if let Some(id) = notification_id {
@@ -463,6 +467,19 @@ When a key requires physical touch (`TouchPolicy::Always` or `TouchPolicy::Cache
 This provides visual feedback even when running without a terminal.
 
 See the `notify` module specification below for implementation details.
+
+### Touch Timeout
+
+When a key has `TouchPolicy::Always` or `TouchPolicy::Cached`, the ECDH operation blocks waiting for the user to physically touch the YubiKey. The application enforces an application-level timeout to avoid indefinite hangs:
+
+| Setting | Value |
+|---------|-------|
+| Default timeout | 15 seconds |
+| CLI override | `--touch-timeout <SECONDS>` |
+| Minimum | 5 seconds |
+| Maximum | 120 seconds |
+
+The timeout is implemented by spawning the ECDH call on a separate thread and joining with a deadline. If the deadline expires, `PivError::TouchTimeout { timeout_secs }` is returned. The YubiKey session may need to be re-established after a timeout.
 
 ### Management Key Handling
 
@@ -550,8 +567,8 @@ pub enum PivError {
     #[error("Touch required - please touch the YubiKey")]
     TouchRequired,
 
-    #[error("Operation timed out waiting for touch")]
-    TouchTimeout,
+    #[error("Operation timed out waiting for touch ({}s)", timeout_secs)]
+    TouchTimeout { timeout_secs: u64 },
 
     #[error("YubiKey communication error: {0}")]
     DeviceError(String),

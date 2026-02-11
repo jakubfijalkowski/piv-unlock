@@ -4,3 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# Use git dependency until a crates.io release includes newer management-key APIs (e.g. MgmAlgorithmId).
+yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", branch = "main" }

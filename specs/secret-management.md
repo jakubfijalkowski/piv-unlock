@@ -76,10 +76,11 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 
   "master_key_id": "a1b2c3d4",
 
-  "devices": {
-    "12345678": {
+  "devices": [
+    {
+      "serial": 12345678,
       "name": "Primary YubiKey",
-      "enrolled_at": "2026-01-18T12:00:00Z",
+      "enrolled_at": "2026-01-18T12:00:00+00:00",
       "public_key_fingerprint": "sha256:abc123def456...",
       "encrypted_master_key": {
         "ephemeral_pubkey": "AjmB7k...base64...",
@@ -87,9 +88,10 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
         "ciphertext": "ZW5jcnlwdGVkX21r..."
       }
     },
-    "87654321": {
+    {
+      "serial": 87654321,
       "name": "Backup YubiKey",
-      "enrolled_at": "2026-01-18T12:30:00Z",
+      "enrolled_at": "2026-01-18T12:30:00+00:00",
       "public_key_fingerprint": "sha256:789abc012def...",
       "encrypted_master_key": {
         "ephemeral_pubkey": "A4nC8l...base64...",
@@ -97,7 +99,7 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
         "ciphertext": "ZGlmZmVyZW50X21r..."
       }
     }
-  },
+  ],
 
   "secrets": {
     "gnome-keyring": {
@@ -127,11 +129,11 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 - `created_at`: When vault was first created
 - `modified_at`: Last modification timestamp
 - `master_key_id`: Random identifier for current master key (changes on rotation)
-- `devices`: Map of enrolled devices, keyed by YubiKey serial number (stored as string, corresponds to `Serial` type from yubikey crate)
+- `devices`: Map of enrolled devices, keyed by YubiKey serial number (stored as u32 in JSON, corresponds to `Serial` type from yubikey crate via `u32::from(serial)`)
 - `secrets`: Map of encrypted secrets, keyed by secret ID
 
 **Device entry:**
-- Key: YubiKey serial number as string (e.g., `"12345678"`)
+- Key: YubiKey serial number as u32 (e.g., `12345678`)
 - `name`: User-friendly name
 - `enrolled_at`: Enrollment timestamp
 - `public_key_fingerprint`: SHA-256 of public key (for integrity verification)
@@ -146,6 +148,8 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 - `version`: Incremented on each modification (used in AAD)
 - `nonce`: 12-byte AES-GCM nonce (base64)
 - `ciphertext`: Encrypted secret + auth tag (base64)
+- `action`: Optional action to execute during `unlock`
+- `action_order`: Optional explicit ordering key for action execution (lower runs first)
 
 ### File Permissions
 
@@ -154,15 +158,35 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 | `~/.local/share/piv-keyring-unlock/` | 0700 | User-only directory access |
 | `vault.json` | 0600 | Contains encrypted secrets |
 
+### Atomic Write Semantics
+
+The `Vault::save()` and `Vault::save_to()` methods use write-fsync-rename to prevent vault corruption on crash or power loss:
+
+1. Serialize vault to JSON with `serde_json::to_string_pretty()`
+2. Write to a temporary file in the same directory (`vault.json.tmp`)
+3. Call `fsync()` on the temporary file to ensure data reaches disk
+4. Atomic `rename()` from `vault.json.tmp` to `vault.json`
+
+This guarantees that `vault.json` is always either the old complete vault or the new complete vault — never a partial write. The rename is atomic on POSIX filesystems (ext4, btrfs, xfs) when source and destination are on the same filesystem.
+
+### DateTime Serialization
+
+All `DateTime<Utc>` fields are serialized using chrono's `to_rfc3339()` method, which produces RFC 3339 format (e.g., `"2026-01-18T12:00:00.000000000+00:00"`). Both forms (with and without fractional seconds) are accepted when reading.
+
 ## CLI Commands
 
 ### `piv-keyring-unlock init`
 
 Initialize a new vault with the first YubiKey.
 
+**Fail-fast behavior:**
+- If a vault already exists at the default path: error immediately with `VaultError::AlreadyExists`
+- If no YubiKey is connected: error immediately with `PivError::NoDeviceFound`
+
 **Options:**
 - `--pin-policy <POLICY>` - PIN policy for generated key (default: `once`)
 - `--touch-policy <POLICY>` - Touch policy for generated key (default: `never`)
+- `--mgm-algorithm <ALG>` - Management key algorithm override (`auto`, `3des`, `aes128`, `aes192`, `aes256`)
 
 ```
 $ piv-keyring-unlock init
@@ -281,6 +305,8 @@ Enroll a new YubiKey.
   - `default`, `never`, `once`, `always`
 - `--touch-policy <POLICY>` - Touch policy for generated key (default: `never`)
   - `default`, `never`, `always`, `cached`
+- `--mgm-algorithm <ALG>` - Management key algorithm override when parsing hex management keys
+  - `auto` (default), `3des`, `aes128`, `aes192`, `aes256`
 
 ```
 $ piv-keyring-unlock device add
@@ -336,7 +362,12 @@ WARNING: Ensure you have another enrolled YubiKey before removing this one!
 Continue? [y/N]: y
 
 Device removed from vault.
-Note: The key in slot R1 on the YubiKey itself was NOT deleted.
+
+WARNING: The key in slot R1 on the YubiKey itself was NOT deleted.
+WARNING: If this device was compromised, you should rotate the master key:
+           piv-keyring-unlock rotate-master-key
+         Without rotation, anyone with this YubiKey and an old vault backup
+         can still decrypt your secrets.
 ```
 
 ### `piv-keyring-unlock rotate-master-key`
@@ -408,6 +439,23 @@ pub use crate::crypto::{MasterKey, SecretValue, EciesEncryptedData};
 // Re-export Serial type from piv module (originally from yubikey crate)
 pub use crate::piv::Serial;
 
+/// Action to perform when a secret is unlocked
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum SecretAction {
+    /// Unlock a GNOME Keyring collection
+    ///
+    /// Initial implementation supports only the `login` collection.
+    UnlockKeyring {
+        collection: String,
+    },
+    /// Run a command with the secret written to stdin
+    RunCmd {
+        /// Command and arguments to execute
+        command: Vec<String>,
+    },
+}
+
 /// Secret entry in vault (wraps crypto layer's encrypted data with metadata)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretEntry {
@@ -423,11 +471,21 @@ pub struct SecretEntry {
     pub nonce: String,
     /// Ciphertext + auth tag (base64)
     pub ciphertext: String,
+    /// Optional action to perform when this secret is unlocked
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<SecretAction>,
+    /// Explicit action ordering key (lower values execute first)
+    ///
+    /// Only relevant when `action` is present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_order: Option<u32>,
 }
 
 /// Enrolled device information
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Device {
+    /// YubiKey serial number (u32, obtained via `u32::from(serial)`)
+    pub serial: u32,
     /// User-friendly name
     pub name: String,
     /// Enrollment timestamp
@@ -439,9 +497,6 @@ pub struct Device {
 }
 
 /// The vault structure (serialized to JSON)
-///
-/// Note: Device serials are stored as string keys in JSON for compatibility,
-/// but the API uses the `Serial` type from the yubikey crate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Vault {
     /// Format version
@@ -452,9 +507,12 @@ pub struct Vault {
     pub modified_at: DateTime<Utc>,
     /// Current master key identifier (changes on rotation)
     pub master_key_id: String,
-    /// Enrolled devices, keyed by serial number (as string for JSON compatibility)
-    pub devices: HashMap<String, Device>,
-    /// Encrypted secrets, keyed by secret ID
+    /// Enrolled devices (serial number stored as u32 inside each Device)
+    pub devices: Vec<Device>,
+    /// Encrypted secrets, keyed by secret ID.
+    ///
+    /// Execution order for actions is not derived from map iteration. See
+    /// `action_order` in `SecretEntry` and the "Execution Order" section.
     pub secrets: HashMap<String, SecretEntry>,
 }
 
@@ -477,26 +535,26 @@ impl Vault {
     /// Create a new empty vault
     pub fn new() -> Self;
 
-    /// Check if a device is enrolled
-    pub fn has_device(&self, serial: Serial) -> bool;
+    /// Check if a device is enrolled (by serial number as u32)
+    pub fn has_device(&self, serial: u32) -> bool;
 
     /// Check if a secret exists
     pub fn has_secret(&self, id: &str) -> bool;
 
     /// Get list of device serials
-    pub fn device_serials(&self) -> Vec<Serial>;
+    pub fn device_serials(&self) -> Vec<u32>;
 
     /// Get list of secret IDs
     pub fn secret_ids(&self) -> Vec<&str>;
 
     /// Get a device by serial number
-    pub fn get_device(&self, serial: Serial) -> Option<&Device>;
+    pub fn get_device(&self, serial: u32) -> Option<&Device>;
 
-    /// Add or update a device
-    pub fn set_device(&mut self, serial: Serial, device: Device);
+    /// Add or update a device (matched by serial field)
+    pub fn set_device(&mut self, device: Device);
 
     /// Remove a device by serial number
-    pub fn remove_device(&mut self, serial: Serial) -> Option<Device>;
+    pub fn remove_device(&mut self, serial: u32) -> Option<Device>;
 }
 ```
 
@@ -542,28 +600,25 @@ pub fn generate_master_key_id() -> String {
 ### Module: `keyring`
 
 ```rust
-/// Result of keyring unlock attempt
-pub enum UnlockResult {
+/// Result of a keyring unlock attempt
+#[derive(Debug)]
+pub enum KeyringUnlockResult {
     Success,
     AlreadyUnlocked,
     WrongPassword,
-    DaemonNotRunning,
+    DaemonUnavailable,
     Error(String),
 }
 
-/// GNOME Keyring manager
-pub struct KeyringManager;
-
-impl KeyringManager {
-    /// Check if the default keyring is locked
-    pub fn is_locked() -> Result<bool, KeyringError>;
-
-    /// Unlock the keyring with a password
-    pub fn unlock(password: &[u8]) -> Result<UnlockResult, KeyringError>;
-
-    /// Check if gnome-keyring-daemon is running
-    pub fn daemon_running() -> bool;
-}
+/// Unlock a GNOME Keyring collection using gnome-keyring-daemon.
+///
+/// Initial implementation supports the `login` collection only.
+/// This is a blocking call that spawns gnome-keyring-daemon and waits
+/// for completion.
+pub fn unlock_keyring(
+    password: &[u8],
+    collection: &str,
+) -> KeyringUnlockResult;
 ```
 
 ## PIN Entry via Pinentry
@@ -616,11 +671,11 @@ pub struct PinRequest {
     pub error: Option<String>,
 }
 
-/// Request PIN via pinentry
-pub async fn get_pin(request: &PinRequest) -> Result<Zeroizing<String>, PinentryError>;
+/// Request PIN via pinentry (blocking)
+pub fn get_pin(request: &PinRequest) -> Result<Zeroizing<String>, PinentryError>;
 
-/// Request secret value via pinentry (for adding secrets)
-pub async fn get_secret(request: &PinRequest, confirm: bool) -> Result<Zeroizing<String>, PinentryError>;
+/// Request secret value via pinentry (blocking, for adding secrets)
+pub fn get_secret(request: &PinRequest, confirm: bool) -> Result<Zeroizing<String>, PinentryError>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PinentryError {
@@ -703,6 +758,28 @@ See `piv-management.md` for the `notify` module specification.
 | **Device impersonation** | Public key fingerprint verified |
 | **Master key compromise** | Rotate master key, re-encrypt all |
 
+### Device Selection Strategy
+
+When multiple YubiKeys are enrolled and connected, the `unlock` command uses a **try-all** strategy:
+
+1. Enumerate all connected YubiKeys via PC/SC
+2. Filter to those enrolled in the vault (match by serial number)
+3. Iterate enrolled+connected devices in enrollment order
+4. For each device, attempt ECDH to decrypt the master key:
+   - If PIN is required, prompt via pinentry
+   - If touch is required, show notification
+   - If decryption succeeds, use this device and stop iterating
+   - If decryption fails (wrong PIN, touch timeout, hardware error), log the failure and try the next device
+5. If no device succeeds, return an error listing all attempted devices and their failure reasons
+
+This strategy provides transparent failover: if the primary YubiKey has a hardware issue, the backup automatically takes over without user intervention.
+
+### Disaster Recovery
+
+**If all enrolled YubiKeys are lost, secrets are irrecoverable.** The master key can only be decrypted by an enrolled YubiKey's private key, which never leaves the hardware. There is no recovery key, no passphrase backup, and no administrative override.
+
+**Mitigation:** Enroll at least 2 YubiKeys and store the backup in a separate physical location. Periodically test the backup YubiKey with `piv-keyring-unlock piv test`.
+
 ### Backup Recommendations
 
 1. Enroll at least 2 YubiKeys
@@ -768,8 +845,11 @@ thiserror = "1.0"
 # Encoding
 hex = "0.4"
 
-# Async runtime (for pinentry communication)
-tokio = { version = "1", features = ["process", "io-util"] }
+# Logging
+log = "0.4"
+
+# PATH lookup for external commands
+which = "7"
 ```
 
 See also:
@@ -784,12 +864,12 @@ Secrets can have **actions** associated with them that define how the secret is 
 
 | Type | Description | Use Case |
 |------|-------------|----------|
-| `unlock-keyring` | Unlock a GNOME Keyring collection | Login keyring, custom collections |
+| `unlock-keyring` | Unlock GNOME Keyring (login collection) | Login keyring |
 | `run-cmd` | Execute a command with secret on stdin | SSH agent, GPG agent, custom scripts |
 
-### Vault Schema Extension
+### Vault Schema (v1)
 
-Each secret entry gains an optional `action` field:
+In v1, each secret entry includes optional `action` and `action_order` fields.
 
 ```json
 {
@@ -801,6 +881,7 @@ Each secret entry gains an optional `action` field:
       "version": 1,
       "nonce": "dW5pcXVlbm9uY2Ux",
       "ciphertext": "c2VjcmV0X2RhdGFfaGVyZQ==",
+      "action_order": 10,
       "action": {
         "type": "unlock-keyring",
         "collection": "login"
@@ -813,6 +894,7 @@ Each secret entry gains an optional `action` field:
       "version": 3,
       "nonce": "dW5pcXVlbm9uY2Uy",
       "ciphertext": "c3NoX3Bhc3NwaHJhc2U=",
+      "action_order": 20,
       "action": {
         "type": "run-cmd",
         "command": ["ssh-add", "/home/user/.ssh/id_ed25519"]
@@ -841,7 +923,7 @@ use serde::{Deserialize, Serialize};
 pub enum SecretAction {
     /// Unlock a GNOME Keyring collection
     UnlockKeyring {
-        /// Collection name (e.g., "login", "default", or custom name)
+        /// Collection name (currently only "login" is supported)
         collection: String,
     },
     /// Run a command with the secret written to stdin
@@ -850,51 +932,25 @@ pub enum SecretAction {
         command: Vec<String>,
     },
 }
-
-/// Extended secret entry with optional action
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SecretEntry {
-    pub description: String,
-    pub created_at: DateTime<Utc>,
-    pub modified_at: DateTime<Utc>,
-    pub version: u32,
-    pub nonce: String,
-    pub ciphertext: String,
-    /// Optional action to perform when this secret is unlocked
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub action: Option<SecretAction>,
-}
 ```
+
+`SecretEntry` is defined in the `vault` module API above and includes
+`action: Option<SecretAction>` and `action_order: Option<u32>`.
 
 ### Keyring Unlock Implementation
 
 The `unlock-keyring` action uses `gnome-keyring-daemon --unlock` for non-interactive unlock:
 
 ```rust
-use std::process::Stdio;
-use tokio::process::Command;
-use tokio::io::AsyncWriteExt;
-use tracing::{info, warn, error};
-
-/// Result of a keyring unlock attempt
-#[derive(Debug)]
-pub enum KeyringUnlockResult {
-    /// Successfully unlocked the collection
-    Success,
-    /// Collection was already unlocked
-    AlreadyUnlocked,
-    /// Wrong password provided
-    WrongPassword,
-    /// gnome-keyring-daemon not running or not found
-    DaemonUnavailable,
-    /// Other error occurred
-    Error(String),
-}
+use std::process::{Command, Stdio};
+use std::io::Write;
+use log::{info, warn, error};
 
 /// Unlock a GNOME Keyring collection using gnome-keyring-daemon
 ///
 /// This spawns `gnome-keyring-daemon --unlock` and writes the password to stdin.
 /// The daemon reads the password and unlocks the login keyring.
+/// This is a blocking call.
 ///
 /// # Arguments
 /// * `password` - The keyring password (zeroized after use)
@@ -902,7 +958,7 @@ pub enum KeyringUnlockResult {
 ///
 /// # Returns
 /// * `KeyringUnlockResult` indicating success or failure mode
-pub async fn unlock_keyring(
+pub fn unlock_keyring(
     password: &[u8],
     collection: &str,
 ) -> KeyringUnlockResult {
@@ -910,8 +966,8 @@ pub async fn unlock_keyring(
     // For other collections, we'd need D-Bus Secret Service API with interactive prompt
     if collection != "login" {
         warn!(
-            collection = %collection,
-            "Non-login collection specified; gnome-keyring-daemon only supports login keyring"
+            "Non-login collection specified ({}); gnome-keyring-daemon only supports login keyring",
+            collection
         );
     }
 
@@ -934,39 +990,38 @@ pub async fn unlock_keyring(
     {
         Ok(child) => child,
         Err(e) => {
-            error!(error = %e, "Failed to spawn gnome-keyring-daemon");
+            error!("Failed to spawn gnome-keyring-daemon: {}", e);
             return KeyringUnlockResult::Error(format!("spawn failed: {}", e));
         }
     };
 
     // Write password to stdin and close it
     if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(password).await {
-            error!(error = %e, "Failed to write password to daemon stdin");
+        if let Err(e) = stdin.write_all(password) {
+            error!("Failed to write password to daemon stdin: {}", e);
             return KeyringUnlockResult::Error(format!("stdin write failed: {}", e));
         }
         // stdin is dropped here, closing the pipe
     }
 
     // Wait for daemon to complete
-    match child.wait().await {
+    match child.wait() {
         Ok(status) => {
             if status.success() {
-                info!(collection = %collection, "Keyring unlocked successfully");
+                info!("Keyring '{}' unlocked successfully", collection);
                 KeyringUnlockResult::Success
             } else {
                 // Non-zero exit typically means wrong password or already unlocked
                 // gnome-keyring-daemon doesn't distinguish these well
                 warn!(
-                    collection = %collection,
-                    exit_code = ?status.code(),
-                    "gnome-keyring-daemon exited with non-zero status"
+                    "gnome-keyring-daemon exited with status {:?} for collection '{}'",
+                    status.code(), collection
                 );
                 KeyringUnlockResult::WrongPassword
             }
         }
         Err(e) => {
-            error!(error = %e, "Failed to wait for gnome-keyring-daemon");
+            error!("Failed to wait for gnome-keyring-daemon: {}", e);
             KeyringUnlockResult::Error(format!("wait failed: {}", e))
         }
     }
@@ -978,10 +1033,9 @@ pub async fn unlock_keyring(
 The `run-cmd` action executes a command and writes the secret to its stdin:
 
 ```rust
-use std::process::Stdio;
-use tokio::process::Command;
-use tokio::io::AsyncWriteExt;
-use tracing::{info, warn, error, debug};
+use std::process::{Command, Stdio};
+use std::io::Write;
+use log::{info, warn, debug};
 
 /// Result of command execution
 #[derive(Debug)]
@@ -998,6 +1052,7 @@ pub struct CmdResult {
 ///
 /// The secret is written to the command's stdin, then stdin is closed.
 /// The command runs without a timeout (waits indefinitely for completion).
+/// This is a blocking call.
 ///
 /// # Arguments
 /// * `command` - Command and arguments to execute (first element is the program)
@@ -1006,7 +1061,7 @@ pub struct CmdResult {
 /// # Returns
 /// * `Ok(CmdResult)` with execution result
 /// * `Err` if the command couldn't be spawned
-pub async fn run_command_with_secret(
+pub fn run_command_with_secret(
     command: &[String],
     secret: &[u8],
 ) -> Result<CmdResult, std::io::Error> {
@@ -1020,11 +1075,7 @@ pub async fn run_command_with_secret(
     let program = &command[0];
     let args = &command[1..];
 
-    debug!(
-        program = %program,
-        args = ?args,
-        "Executing command with secret on stdin"
-    );
+    debug!("Executing command '{}' with secret on stdin", program);
 
     let mut child = Command::new(program)
         .args(args)
@@ -1036,26 +1087,24 @@ pub async fn run_command_with_secret(
     // Write secret to stdin
     if let Some(mut stdin) = child.stdin.take() {
         // Write the secret followed by newline (many programs expect this)
-        stdin.write_all(secret).await?;
-        stdin.write_all(b"\n").await?;
+        stdin.write_all(secret)?;
+        stdin.write_all(b"\n")?;
         // stdin is dropped here, closing the pipe (sends EOF)
     }
 
     // Wait for command to complete (no timeout)
-    let output = child.wait_with_output().await?;
+    let output = child.wait_with_output()?;
 
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     let exit_code = output.status.code();
     let success = output.status.success();
 
     if success {
-        info!(program = %program, "Command completed successfully");
+        info!("Command '{}' completed successfully", program);
     } else {
         warn!(
-            program = %program,
-            exit_code = ?exit_code,
-            stderr = %stderr,
-            "Command failed"
+            "Command '{}' failed with exit code {:?}: {}",
+            program, exit_code, stderr
         );
     }
 
@@ -1152,13 +1201,16 @@ Dry run - the following actions would be executed:
 
 Configure an action for a secret.
 
+**Options:**
+- `--order <N>` - Optional execution order (ascending). If omitted, action runs after ordered actions.
+
 ```
 # Set keyring unlock action
-$ piv-keyring-unlock secret set-action gnome-keyring unlock-keyring login
+$ piv-keyring-unlock secret set-action gnome-keyring unlock-keyring login --order 10
 Action set: unlock-keyring (collection: login)
 
 # Set command action
-$ piv-keyring-unlock secret set-action ssh/id_ed25519 run-cmd ssh-add ~/.ssh/id_ed25519
+$ piv-keyring-unlock secret set-action ssh/id_ed25519 run-cmd ssh-add ~/.ssh/id_ed25519 --order 20
 Action set: run-cmd (command: ssh-add ~/.ssh/id_ed25519)
 
 # Remove action
@@ -1216,20 +1268,24 @@ impl ActionExecutor {
     /// Create a new executor
     pub fn new(dry_run: bool) -> Self;
 
-    /// Execute a single action with its decrypted secret
-    pub async fn execute_action(
+    /// Execute a single action with its decrypted secret (blocking)
+    pub fn execute_action(
         &self,
         secret_id: &str,
         action: &SecretAction,
         secret_value: &SecretValue,
     ) -> ActionResult;
 
-    /// Execute all configured actions from the vault
+    /// Execute all configured actions from the vault (blocking)
     ///
-    /// Secrets are processed in the order they appear in the vault.
+    /// Secrets are processed in deterministic order:
+    /// 1. `action_order` ascending (if present)
+    /// 2. `secret_id` lexicographic ascending (tie-breaker)
+    ///
+    /// Secrets with no `action_order` are processed after all ordered actions.
     /// Secrets without actions are skipped silently.
     /// Failures are logged but don't stop subsequent actions.
-    pub async fn execute_all(
+    pub fn execute_all(
         &self,
         vault: &Vault,
         master_key: &MasterKey,
@@ -1239,12 +1295,13 @@ impl ActionExecutor {
 
 ### Execution Order
 
-Actions are executed in the order secrets appear in the vault's `secrets` HashMap. Since JSON object key order is not guaranteed, and users may want specific ordering (e.g., unlock keyring before SSH agent), a future enhancement could add an `order` field or use an array instead.
+Actions are executed in deterministic order using `action_order` from each `SecretEntry`:
 
-For the initial implementation:
-1. Secrets are processed in iteration order (effectively arbitrary but deterministic per-run)
-2. Each action is executed to completion before the next begins
-3. Failures do not halt execution of remaining actions
+1. Secrets with `action_order` are executed first, sorted ascending (`0, 1, 2, ...`)
+2. Secrets without `action_order` are executed afterward
+3. Ties are broken by `secret_id` lexicographic order
+4. Each action is executed to completion before the next begins
+5. Failures do not halt execution of remaining actions
 
 ### Security Considerations
 
