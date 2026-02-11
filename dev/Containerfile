@@ -1,0 +1,19 @@
+FROM archlinux:base-devel
+
+# System packages
+RUN pacman -Syu --noconfirm \
+        pcsclite \
+        git \
+        nodejs \
+        npm \
+        rustup \
+        openssh \
+    && pacman -Scc --noconfirm
+
+# Rust toolchain
+RUN rustup default stable
+
+# Claude Code
+RUN npm install -g @anthropic-ai/claude-code
+
+WORKDIR /workspace

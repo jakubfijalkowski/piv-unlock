@@ -4,7 +4,7 @@
 
 Implements the podman-based development environment specified in `specs/dev-environment.md`. After this phase, a developer can run `just build-image` followed by `just dev` to get an interactive Claude Code session inside a fully-configured container with YubiKey access, git integration, and Rust toolchain.
 
-### [ ] Task 1.1: Create `dev/Containerfile`
+### [x] Task 1.1: Create `dev/Containerfile`
 
 **Description:** Create the `dev/` directory and the Containerfile that defines the development container image. The image is based on `archlinux:base-devel` and installs system packages (pcsclite, git, nodejs, npm, rustup, openssh), the stable Rust toolchain via rustup, and Claude Code via npm. The working directory is set to `/workspace`. No `USER` directive — user identity is managed at runtime via podman's `userns_mode: keep-id`.
 
