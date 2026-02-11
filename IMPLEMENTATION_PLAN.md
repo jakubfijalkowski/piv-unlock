@@ -154,7 +154,7 @@ clean:
 
 ---
 
-### [ ] Task 1.5: Build and verify the container image
+### [x] Task 1.5: Build and verify the container image
 
 **Description:** Run `just build-image` to build the container image from the Containerfile. Verify the image was created successfully and contains the expected tools. This is a live verification task that requires podman and podman-compose installed on the host.
 

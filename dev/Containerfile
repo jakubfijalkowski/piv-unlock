@@ -10,8 +10,12 @@ RUN pacman -Syu --noconfirm \
         openssh \
     && pacman -Scc --noconfirm
 
-# Rust toolchain
-RUN rustup default stable
+# Rust toolchain (shared location so userns keep-id users can access it)
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+RUN mkdir -p /opt/rustup /opt/cargo \
+    && rustup default stable \
+    && chmod -R a+rX /opt/rustup /opt/cargo
+ENV PATH="/opt/cargo/bin:${PATH}"
 
 # Claude Code
 RUN npm install -g @anthropic-ai/claude-code
