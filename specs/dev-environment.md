@@ -411,14 +411,23 @@ The `-T` flag disables pseudo-TTY allocation since this is a non-interactive bat
 
 #### `just test`
 
-Runs the test suite inside the container:
+Runs the unit test suite inside the container (no YubiKey required):
 
 ```just
 test:
     podman-compose -f dev/compose.yaml run --rm -T dev cargo test
 ```
 
-The pcscd socket is already configured in the compose service, so integration tests that interact with a real YubiKey work automatically.
+#### `just test-integration`
+
+Runs unit tests AND integration tests that require a real YubiKey with factory-default credentials:
+
+```just
+test-integration:
+    podman-compose -f dev/compose.yaml run --rm -T dev cargo test --features integration
+```
+
+The pcscd socket is already configured in the compose service, so integration tests that interact with a real YubiKey work automatically. See `testing.md` for device requirements and test details.
 
 #### `just clean`
 
@@ -451,9 +460,13 @@ shell:
 build:
     podman-compose -f dev/compose.yaml run --rm -T dev cargo build
 
-# Run tests inside the container
+# Run unit tests inside the container (no YubiKey required)
 test:
     podman-compose -f dev/compose.yaml run --rm -T dev cargo test
+
+# Run integration tests inside the container (requires YubiKey with default credentials)
+test-integration:
+    podman-compose -f dev/compose.yaml run --rm -T dev cargo test --features integration
 
 # Remove the dev image and build artifacts
 clean:
@@ -506,12 +519,9 @@ Both are mounted read-write because Claude Code writes session data, preferences
 
 ### YubiKey PIN Handling
 
-PIN entry for YubiKey operations requires `pinentry` — the container does not include a pinentry binary because:
+PIN entry for YubiKey operations requires `pinentry` — the container does not include a pinentry binary by default. If pinentry is needed inside the container (e.g., for manual testing of interactive flows), add `pinentry` to the Containerfile's pacman install list.
 
-1. Development builds and tests use mocked PIV interactions
-2. Real YubiKey testing is done on the host or via a dedicated test recipe that mounts the necessary binaries
-
-If pinentry is needed inside the container, add `pinentry` to the Containerfile's pacman install list.
+Integration tests that interact with the YubiKey use the default PIN/PUK/management key directly (bypassing pinentry). See `testing.md` for the full testing strategy.
 
 ## Host Prerequisites
 

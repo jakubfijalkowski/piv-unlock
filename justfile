@@ -14,9 +14,13 @@ shell:
 build:
     podman-compose -f dev/compose.yaml run --rm -T dev cargo build
 
-# Run tests inside the container
+# Run unit tests inside the container (no YubiKey required)
 test:
     podman-compose -f dev/compose.yaml run --rm -T dev cargo test
+
+# Run integration tests inside the container (requires YubiKey with default credentials)
+test-integration:
+    podman-compose -f dev/compose.yaml run --rm -T dev cargo test --features integration
 
 # Remove the dev image and build artifacts
 clean:
