@@ -225,7 +225,7 @@ Implement the internal KDF used by both ECIES and secret encryption.
 - Unit test: `test_kdf_different_inputs` — different inputs produce different outputs
 - Unit test: `test_kdf_output_length` — output is exactly 32 bytes
 
-### [ ] Task 3.4: ECIES encryption (encrypt_for_pubkey)
+### [x] Task 3.4: ECIES encryption (encrypt_for_pubkey)
 
 Implement the ECIES encryption function that encrypts data to a recipient's public key.
 
