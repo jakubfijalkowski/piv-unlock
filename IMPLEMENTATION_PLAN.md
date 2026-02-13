@@ -91,7 +91,7 @@ Implement ECC P-256 key generation in a retired slot.
 - Integration test: `test_generate_key_wrong_mgm` — attempt with wrong mgm key, expect `PivError::WrongMgmKey`
 - Integration test: `test_check_slot_returns_key_info` — generate key, then `check_slot()` returns correct algorithm and policies
 
-### [ ] Task 2.6: PivManager — ECDH key agreement (ecdh)
+### [x] Task 2.6: PivManager — ECDH key agreement (ecdh)
 
 Implement ECDH using the YubiKey's private key. This is the core operation for decrypting the master key.
 

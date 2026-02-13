@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 # Use git dependency until a crates.io release includes newer management-key APIs (e.g. MgmAlgorithmId).
-yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", branch = "main" }
+yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", branch = "main", features = ["untested"] }
 # Pin pre-release crypto crates to versions that are mutually compatible.
 # The yubikey git dep uses p256 0.14.0-pre.11 which pulls in pre-release
 # elliptic-curve, crypto-bigint, etc. We pin to the exact versions from

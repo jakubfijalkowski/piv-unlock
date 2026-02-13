@@ -1,5 +1,7 @@
 use super::error::PivError;
 use super::types::{PivConfig, SlotInfo, YubiKeyInfo};
+use elliptic_curve::sec1::ToEncodedPoint;
+use p256::ecdh::SharedSecret;
 use p256::PublicKey;
 use yubikey::piv::{self, AlgorithmId, SlotAlgorithmId, SlotId};
 use yubikey::reader::Context;
@@ -153,6 +155,50 @@ impl PivManager {
 
         Ok(public_key)
     }
+
+    /// Perform ECDH key agreement using the YubiKey's private key
+    ///
+    /// If the slot's PIN policy requires it, provide a PIN. This method does
+    /// not manage user interaction (notifications or prompts).
+    pub fn ecdh(
+        &self,
+        yubikey: &mut YubiKey,
+        pin: Option<&[u8]>,
+        ephemeral_pubkey: &PublicKey,
+    ) -> Result<SharedSecret, PivError> {
+        // Verify PIN if provided
+        if let Some(pin) = pin {
+            yubikey.verify_pin(pin).map_err(|e| match e {
+                yubikey::Error::WrongPin { tries } => PivError::WrongPin {
+                    attempts_remaining: tries,
+                },
+                yubikey::Error::PinLocked => PivError::PinLocked,
+                other => PivError::YubiKey(other),
+            })?;
+        }
+
+        // Serialize ephemeral public key to uncompressed SEC1 bytes (65 bytes)
+        let encoded_point = ephemeral_pubkey.to_encoded_point(false);
+        let sec1_bytes = encoded_point.as_bytes();
+
+        // Perform ECDH on hardware via decrypt_data
+        let slot = SlotId::Retired(self.config.slot);
+        let result = piv::decrypt_data(yubikey, sec1_bytes, AlgorithmId::EccP256, slot)
+            .map_err(|e| match e {
+                yubikey::Error::AuthenticationError => PivError::EcdhFailed,
+                other => PivError::YubiKey(other),
+            })?;
+
+        // The YubiKey returns the shared point's X coordinate (32 bytes for P-256)
+        let result_bytes: &[u8] = result.as_ref();
+        if result_bytes.len() != 32 {
+            return Err(PivError::EcdhFailed);
+        }
+
+        let field_bytes = p256::FieldBytes::try_from(result_bytes)
+            .map_err(|_| PivError::EcdhFailed)?;
+        Ok(SharedSecret::from(field_bytes))
+    }
 }
 
 #[cfg(all(test, feature = "integration"))]
@@ -248,5 +294,98 @@ mod tests {
         assert_eq!(info.algorithm, AlgorithmId::EccP256);
         // Public key should match what was generated
         assert_eq!(pk, _pubkey);
+    }
+
+    #[test]
+    fn test_ecdh_with_yubikey() {
+        use p256::ecdh::EphemeralSecret;
+        use rand_core::OsRng;
+
+        // Generate device key in R20
+        let (mut yk, device_pubkey) = test_harness::generate_test_key();
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+
+        // Create ephemeral key pair
+        let ephemeral_sk = EphemeralSecret::try_from_rng(&mut OsRng)
+            .expect("Failed to generate ephemeral secret");
+        let ephemeral_pk = PublicKey::from(&ephemeral_sk);
+
+        // Perform hardware ECDH (with PIN since default is PinPolicy::Once)
+        let hw_shared = manager
+            .ecdh(&mut yk, Some(crate::piv::test_defaults::PIN), &ephemeral_pk)
+            .expect("Hardware ECDH failed");
+
+        // Perform software ECDH for comparison
+        let sw_shared = ephemeral_sk.diffie_hellman(&device_pubkey);
+
+        // Both shared secrets should match
+        assert_eq!(
+            hw_shared.raw_secret_bytes(),
+            sw_shared.raw_secret_bytes(),
+            "Hardware and software ECDH results should match"
+        );
+    }
+
+    #[test]
+    fn test_ecdh_without_pin() {
+        use p256::ecdh::EphemeralSecret;
+        use rand_core::OsRng;
+        use yubikey::PinPolicy;
+
+        // Generate key with PinPolicy::Never
+        let mut yk = test_harness::open_test_yubikey();
+        let config = PivConfig {
+            slot: test_harness::TEST_SLOT,
+            pin_policy: PinPolicy::Never,
+            touch_policy: yubikey::TouchPolicy::Never,
+            touch_timeout_secs: 15,
+        };
+        let manager = PivManager::with_config(config);
+
+        let default_mgm = MgmKey::get_default(&yk).expect("Failed to get default mgm key");
+        let device_pubkey = manager
+            .generate_key(&mut yk, &default_mgm)
+            .expect("Key gen failed");
+
+        // ECDH without PIN
+        let ephemeral_sk = EphemeralSecret::try_from_rng(&mut OsRng)
+            .expect("Failed to generate ephemeral secret");
+        let ephemeral_pk = PublicKey::from(&ephemeral_sk);
+        let hw_shared = manager
+            .ecdh(&mut yk, None, &ephemeral_pk)
+            .expect("ECDH without PIN failed");
+
+        let sw_shared = ephemeral_sk.diffie_hellman(&device_pubkey);
+        assert_eq!(hw_shared.raw_secret_bytes(), sw_shared.raw_secret_bytes());
+    }
+
+    #[test]
+    fn test_wrong_pin_returns_error() {
+        use p256::ecdh::EphemeralSecret;
+        use rand_core::OsRng;
+
+        let (mut yk, _) = test_harness::generate_test_key();
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+
+        let ephemeral_sk = EphemeralSecret::try_from_rng(&mut OsRng)
+            .expect("Failed to generate ephemeral secret");
+        let ephemeral_pk = PublicKey::from(&ephemeral_sk);
+
+        // Attempt ECDH with wrong PIN
+        let result = manager.ecdh(&mut yk, Some(b"000000"), &ephemeral_pk);
+        assert!(
+            matches!(result, Err(PivError::WrongPin { .. })),
+            "Expected WrongPin, got: {result:?}"
+        );
+
+        // Verify correct PIN still works (resets retry counter)
+        let result = manager.ecdh(
+            &mut yk,
+            Some(crate::piv::test_defaults::PIN),
+            &ephemeral_pk,
+        );
+        assert!(result.is_ok(), "Correct PIN should succeed after wrong PIN");
     }
 }
