@@ -1,8 +1,81 @@
+mod cli;
 mod crypto;
 mod pinentry;
 mod piv;
 mod vault;
 
+use anyhow::{bail, Result};
+use clap::Parser;
+use cli::{Cli, Commands, DeviceCommands, PivCommands, SecretCommands};
+
 fn main() {
-    println!("Hello, world!");
+    let cli = Cli::parse();
+    cli::init_logging(cli.verbose);
+
+    if let Err(e) = run(cli) {
+        eprintln!("Error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Commands::Init { .. } => {
+            bail!("init command not yet implemented");
+        }
+        Commands::Device { subcommand } => match subcommand {
+            DeviceCommands::Add { .. } => {
+                bail!("device add command not yet implemented");
+            }
+            DeviceCommands::List => {
+                bail!("device list command not yet implemented");
+            }
+            DeviceCommands::Remove { .. } => {
+                bail!("device remove command not yet implemented");
+            }
+        },
+        Commands::Secret { subcommand } => match subcommand {
+            SecretCommands::Add { .. } => {
+                bail!("secret add command not yet implemented");
+            }
+            SecretCommands::Get { .. } => {
+                bail!("secret get command not yet implemented");
+            }
+            SecretCommands::List => {
+                bail!("secret list command not yet implemented");
+            }
+            SecretCommands::Remove { .. } => {
+                bail!("secret remove command not yet implemented");
+            }
+            SecretCommands::SetAction { .. } => {
+                bail!("secret set-action command not yet implemented");
+            }
+            SecretCommands::Show { .. } => {
+                bail!("secret show command not yet implemented");
+            }
+        },
+        Commands::Piv { subcommand } => match subcommand {
+            PivCommands::Status => {
+                bail!("piv status command not yet implemented");
+            }
+            PivCommands::Test => {
+                bail!("piv test command not yet implemented");
+            }
+            PivCommands::ChangePin => {
+                bail!("piv change-pin command not yet implemented");
+            }
+            PivCommands::ChangeMgmKey => {
+                bail!("piv change-mgm-key command not yet implemented");
+            }
+        },
+        Commands::Unlock { .. } => {
+            bail!("unlock command not yet implemented");
+        }
+        Commands::UnlockKeyring => {
+            bail!("unlock-keyring command not yet implemented");
+        }
+        Commands::RotateMasterKey => {
+            bail!("rotate-master-key command not yet implemented");
+        }
+    }
 }

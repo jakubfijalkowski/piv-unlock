@@ -387,7 +387,7 @@ Implement convenience methods for vault manipulation.
 - Unit test: `test_has_secret` — insert into secrets map, verify `has_secret`
 - Unit test: `test_secret_ids` — insert 2 secrets, verify both IDs returned
 
-### [ ] Task 4.4: CLI framework and global options
+### [x] Task 4.4: CLI framework and global options
 
 Set up the clap-based CLI structure with global options and logging.
 
