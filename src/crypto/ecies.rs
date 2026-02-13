@@ -265,3 +265,146 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "integration"))]
+mod integration_tests {
+    use super::*;
+    use super::super::symmetric::{decrypt_secret, encrypt_secret};
+    use super::super::util::generate_master_key;
+    use crate::piv::manager::PivManager;
+    use crate::piv::test_harness;
+    use crate::piv::types::PivConfig;
+
+    #[test]
+    fn test_ecies_roundtrip_with_hardware_ecdh() {
+        let (mut yk, device_pubkey) = test_harness::generate_test_key();
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+
+        // Generate and encrypt a master key to the device
+        let master_key = generate_master_key();
+        let encrypted =
+            encrypt_for_pubkey(&master_key[..], &device_pubkey).expect("encrypt failed");
+
+        // Parse ephemeral public key for hardware ECDH
+        let ephemeral_pk = parse_ephemeral_pubkey(&encrypted).expect("parse pk failed");
+
+        // Hardware ECDH (requires PIN for default PinPolicy::Once)
+        let shared_secret = manager
+            .ecdh(
+                &mut yk,
+                Some(crate::piv::test_defaults::PIN),
+                &ephemeral_pk,
+            )
+            .expect("hardware ECDH failed");
+
+        // Decrypt with the hardware-derived shared secret
+        let decrypted =
+            decrypt_with_shared_secret(&encrypted, &shared_secret).expect("decrypt failed");
+
+        assert_eq!(&master_key[..], &decrypted[..]);
+    }
+
+    #[test]
+    fn test_full_secret_lifecycle_with_hardware() {
+        let (mut yk, device_pubkey) = test_harness::generate_test_key();
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+
+        // 1. Generate master key and encrypt for device
+        let master_key = generate_master_key();
+        let encrypted_mk =
+            encrypt_for_pubkey(&master_key[..], &device_pubkey).expect("encrypt mk failed");
+
+        // 2. Encrypt a secret with the master key
+        let secret_value = b"my-gnome-keyring-password";
+        let encrypted_secret =
+            encrypt_secret(&master_key, "gnome-keyring", 1, None, secret_value)
+                .expect("encrypt secret failed");
+
+        // 3. Drop the master key (simulate it not being in memory)
+        drop(master_key);
+
+        // 4. Recover master key via hardware ECDH
+        let ephemeral_pk = parse_ephemeral_pubkey(&encrypted_mk).expect("parse pk");
+        let shared_secret = manager
+            .ecdh(
+                &mut yk,
+                Some(crate::piv::test_defaults::PIN),
+                &ephemeral_pk,
+            )
+            .expect("ECDH failed");
+        let recovered_mk =
+            decrypt_with_shared_secret(&encrypted_mk, &shared_secret).expect("decrypt mk failed");
+
+        // 5. Decrypt the secret with recovered master key
+        let decrypted_secret =
+            decrypt_secret(&recovered_mk, "gnome-keyring", 1, None, &encrypted_secret)
+                .expect("decrypt secret failed");
+
+        assert_eq!(&decrypted_secret[..], secret_value);
+    }
+
+    #[test]
+    fn test_ecdh_wrong_ephemeral_key_decryption_fails() {
+        let (mut yk, device_pubkey) = test_harness::generate_test_key();
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+
+        // Encrypt a master key
+        let master_key = generate_master_key();
+        let encrypted =
+            encrypt_for_pubkey(&master_key[..], &device_pubkey).expect("encrypt failed");
+
+        // Generate a DIFFERENT ephemeral key and use it for ECDH
+        let wrong_sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen");
+        let wrong_pk = wrong_sk.public_key();
+
+        let shared_secret = manager
+            .ecdh(
+                &mut yk,
+                Some(crate::piv::test_defaults::PIN),
+                &wrong_pk,
+            )
+            .expect("ECDH with wrong key should still succeed at protocol level");
+
+        // Decryption should fail because shared secret doesn't match
+        let result = decrypt_with_shared_secret(&encrypted, &shared_secret);
+        assert!(
+            matches!(result, Err(CryptoError::DecryptionFailed)),
+            "Expected DecryptionFailed, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_ecdh_on_empty_slot_fails() {
+        let mut yk = test_harness::open_test_yubikey();
+        // Point at R19 which should be empty
+        let config = PivConfig {
+            slot: yubikey::piv::RetiredSlotId::R19,
+            pin_policy: yubikey::PinPolicy::Once,
+            touch_policy: yubikey::TouchPolicy::Never,
+            touch_timeout_secs: 15,
+        };
+        let manager = PivManager::with_config(config);
+
+        // Check that the slot is empty
+        let slot_check = manager.check_slot(&mut yk);
+        // If R19 happens to have a key, skip this test
+        if let Ok(Some(_)) = slot_check {
+            return; // Slot not empty, can't test
+        }
+
+        // Generate a random pubkey to try ECDH with
+        let sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen");
+        let pk = sk.public_key();
+
+        // ECDH on empty slot should fail
+        let result = manager.ecdh(
+            &mut yk,
+            Some(crate::piv::test_defaults::PIN),
+            &pk,
+        );
+        assert!(result.is_err(), "ECDH on empty slot should fail");
+    }
+}

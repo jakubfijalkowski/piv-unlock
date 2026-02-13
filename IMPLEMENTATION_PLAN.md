@@ -161,7 +161,7 @@ Implement the `pinentry` module for secure PIN and secret collection via the ass
 - Unit test: `test_pin_request_with_error` — verify SETERROR is sent when `error` is Some
 - Manual test: run `get_pin()` with a test request in a terminal with pinentry-curses available
 
-## [ ] Phase 3: Crypto Module
+## [x] Phase 3: Crypto Module
 
 Implements the two-stage encryption system: ECIES for master key protection and AES-256-GCM for secret encryption. All operations use software-only key pairs for unit tests; integration tests with hardware ECDH validate the full round-trip.
 
@@ -295,7 +295,7 @@ Implement AES-256-GCM secret encryption with AAD binding.
 - Unit test: `test_aad_prevents_action_substitution` — encrypt with one action, decrypt with different action, expect `DecryptionFailed`
 - Unit test: `test_aad_no_action_vs_action` — encrypt without action, try decrypt with action (and vice versa), expect `DecryptionFailed`
 
-### [ ] Task 3.7: Crypto + PIV integration tests
+### [x] Task 3.7: Crypto + PIV integration tests
 
 Validate the full encryption round-trip using hardware ECDH on a real YubiKey.
 
