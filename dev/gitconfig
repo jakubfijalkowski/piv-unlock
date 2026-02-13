@@ -1,5 +1,6 @@
-[include]
-    path = ~/.gitconfig
+[user]
+    name = Jakub Fijałkowski
+    email = kuba@codinginfinity.me
 
 [core]
     pager = cat

@@ -19,7 +19,6 @@ services:
       - CARGO_HOME=/workspace/.cargo
     volumes:
       - ..:/workspace
-      - ${HOME}/.gitconfig:/home/dev/.gitconfig:ro
       - ${HOME}/.claude:/home/dev/.claude
       - ${HOME}/.claude.json:/home/dev/.claude.json
       - ${HOME}/.local/share/dev/piv-tokens:/home/dev/.local/share/dev/piv-tokens:ro

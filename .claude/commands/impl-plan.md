@@ -1,6 +1,6 @@
-# Task
+# Procedure
 
-Your task is to:
+The procedure to achieve this task is:
 
 * Study the @specs/ folder using multiple subagents to undarstand what are we building
 * Study @src/ folder to understand what is already built

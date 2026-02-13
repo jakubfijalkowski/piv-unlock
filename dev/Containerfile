@@ -20,7 +20,20 @@ ENV PATH="/opt/cargo/bin:${PATH}"
 # Claude Code
 RUN npm install -g @anthropic-ai/claude-code
 
-# Home directory for container user (writable by any UID via userns keep-id)
-RUN mkdir -m 0777 -p /home/dev
+# Container user (UID/GID 1000 for userns keep-id compatibility)
+RUN groupadd --gid 1000 dev \
+    && useradd --uid 1000 --gid 1000 -m -s /bin/bash dev \
+    && echo "dev ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers.d/dev \
+    && chmod 0440 /etc/sudoers.d/dev
+
+RUN mkdir -p /workspace \
+    && chown -R dev:dev /workspace
+
+USER dev
+WORKDIR /home/dev
+
+ENV HOME=/home/dev
+ENV USER=dev
 
 WORKDIR /workspace
+CMD ["bash"]

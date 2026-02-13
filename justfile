@@ -3,8 +3,8 @@ build-image:
     podman-compose -f dev/compose.yaml build
 
 # Launch Claude Code in the development container
-dev:
-    podman-compose -f dev/compose.yaml run --rm dev claude --dangerously-skip-permissions
+dev *args:
+    podman-compose -f dev/compose.yaml run --rm dev claude --dangerously-skip-permissions {{ args }}
 
 # Open a shell in the development container
 shell:

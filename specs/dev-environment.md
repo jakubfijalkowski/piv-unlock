@@ -76,13 +76,28 @@ The default working directory is `/workspace`, which is where the repository bin
 WORKDIR /workspace
 ```
 
-#### No USER Directive
+#### Container User
 
-The Containerfile does NOT contain a `USER` directive. User identity is managed entirely at runtime via podman's `userns_mode: keep-id`, which:
+The Containerfile creates a dedicated `dev` user with UID/GID 1000:
 
-1. Maps the host user's UID:GID to the same values inside the container
-2. Automatically creates an `/etc/passwd` entry for that user
-3. Ensures bind-mounted files appear with correct ownership
+```dockerfile
+RUN groupadd --gid 1000 dev \
+    && useradd --uid 1000 --gid 1000 -m -s /bin/bash dev \
+    && echo "dev ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers.d/dev \
+    && chmod 0440 /etc/sudoers.d/dev
+```
+
+This creates a proper user entry in `/etc/passwd` with a real home directory at `/home/dev`, rather than relying solely on podman's `userns_mode: keep-id` to synthesize a passwd entry at runtime.
+
+**UID/GID 1000**: Matches the conventional first non-root user on most Linux systems. When combined with `userns_mode: keep-id`, podman maps the host user's UID to 1000 inside the container, so the pre-created `dev` user is used directly.
+
+**Passwordless sudo**: Grants the `dev` user unrestricted `sudo` access without a password. This is safe because the container is the sandbox boundary — the user is already effectively root from a container-escape perspective, and passwordless sudo avoids friction when installing packages or debugging during development.
+
+**`USER dev` directive**: The Containerfile switches to the `dev` user before setting the final working directory. All subsequent `RUN` instructions (if any were added) and the default `CMD` execute as this user.
+
+**`HOME` and `USER` environment variables**: Set explicitly in the Containerfile so that tools (git, cargo, claude) resolve the home directory correctly regardless of how the container is launched.
+
+The `/workspace` directory is created and owned by `dev:dev` so the bind mount landing point has correct ownership.
 
 ### Full Containerfile
 
@@ -99,13 +114,33 @@ RUN pacman -Syu --noconfirm \
         openssh \
     && pacman -Scc --noconfirm
 
-# Rust toolchain
-RUN rustup default stable
+# Rust toolchain (shared location so userns keep-id users can access it)
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+RUN mkdir -p /opt/rustup /opt/cargo \
+    && rustup default stable \
+    && chmod -R a+rX /opt/rustup /opt/cargo
+ENV PATH="/opt/cargo/bin:${PATH}"
 
 # Claude Code
 RUN npm install -g @anthropic-ai/claude-code
 
+# Container user (UID/GID 1000 for userns keep-id compatibility)
+RUN groupadd --gid 1000 dev \
+    && useradd --uid 1000 --gid 1000 -m -s /bin/bash dev \
+    && echo "dev ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers.d/dev \
+    && chmod 0440 /etc/sudoers.d/dev
+
+RUN mkdir -p /workspace \
+    && chown -R dev:dev /workspace
+
+USER dev
+WORKDIR /home/dev
+
+ENV HOME=/home/dev
+ENV USER=dev
+
 WORKDIR /workspace
+CMD ["bash"]
 ```
 
 The image is intentionally minimal. No pcscd daemon, no D-Bus, no desktop notification support — these are either forwarded from the host or not needed during development.
@@ -114,13 +149,26 @@ The image is intentionally minimal. No pcscd daemon, no D-Bus, no desktop notifi
 
 ### Static Gitconfig File
 
-Instead of generating a gitconfig at runtime, a static `dev/gitconfig` file is checked into the repository. It is bind-mounted into the container and used as the global git config via the `GIT_CONFIG_GLOBAL` environment variable.
+Instead of generating a gitconfig at runtime, a static `dev/gitconfig` file is checked into the repository. It is accessible inside the container via the workspace bind mount and used as the global git config via the `GIT_CONFIG_GLOBAL` environment variable.
 
 ### `dev/gitconfig`
 
 ```ini
-[include]
-    path = ~/.gitconfig
+[user]
+    name = Jakub Fijałkowski
+    email = kuba@codinginfinity.me
+
+[core]
+    pager = cat
+
+[commit]
+    gpgsign = false
+
+[tag]
+    gpgsign = false
+
+[interactive]
+    diffFilter =
 
 [credential]
     helper = store --file ~/.local/share/dev/piv-tokens
@@ -131,13 +179,19 @@ Instead of generating a gitconfig at runtime, a static `dev/gitconfig` file is c
 
 ### How It Works
 
-**`[include]` directive**: Includes the host's `~/.gitconfig`, which is bind-mounted read-only into the container at the same path. This pulls in the developer's `user.name`, `user.email`, aliases, and other personal preferences.
+**`[user]` section**: Provides the committer identity directly rather than including the host's `~/.gitconfig`. This avoids issues where host git settings (e.g., GPG signing, interactive diff filters referencing host-only binaries) break inside the container.
 
-**`[credential]` section**: Points git's credential store helper at the PAT tokens file (`~/.local/share/dev/piv-tokens`), which is also bind-mounted read-only from the host.
+**`[core]` section**: Sets `pager = cat` to disable paging, which avoids issues with `less` or other pagers that may not be configured inside the container.
+
+**`[commit]` and `[tag]` sections**: Explicitly disable GPG signing. The host may have GPG signing enabled, but the container does not have access to the host's GPG keyring.
+
+**`[interactive]` section**: Clears `diffFilter` to prevent git from invoking a host-specific diff filter binary (e.g., `delta`) that is not installed in the container.
+
+**`[credential]` section**: Points git's credential store helper at the PAT tokens file (`~/.local/share/dev/piv-tokens`), which is bind-mounted read-only from the host.
 
 **`[url]` section**: Transparently rewrites all `git@github.com:` SSH URLs to `https://github.com/` HTTPS URLs. This means the repository's `.git/config` keeps its SSH remote on the host, but inside the container all pushes/fetches use HTTPS — no SSH agent forwarding needed.
 
-**`GIT_CONFIG_GLOBAL` environment variable**: Set in `compose.yaml` to point at the bind-mounted `dev/gitconfig` inside the container. Git reads this instead of `~/.gitconfig` as its global config. Since `dev/gitconfig` includes `~/.gitconfig` via the `[include]` directive, the host config is still honored — with container-local overrides layered on top.
+**`GIT_CONFIG_GLOBAL` environment variable**: Set in `compose.yaml` to `/workspace/dev/gitconfig`. Since the entire repository is mounted at `/workspace`, the gitconfig is already available inside the container — no separate bind mount needed. Git reads this instead of `~/.gitconfig` as its global config, completely replacing the host's global git configuration with container-appropriate settings.
 
 ## Compose Configuration
 
@@ -146,6 +200,9 @@ Instead of generating a gitconfig at runtime, a static `dev/gitconfig` file is c
 podman-compose manages the container lifecycle. The compose file defines a single service with all required mounts, environment variables, and runtime configuration.
 
 ```yaml
+x-podman:
+  in_pod: false
+
 services:
   dev:
     build:
@@ -159,38 +216,53 @@ services:
     working_dir: /workspace
     environment:
       - TERM=${TERM}
+      - HOME=/home/dev
       - GIT_CONFIG_GLOBAL=/workspace/dev/gitconfig
+      - CARGO_HOME=/workspace/.cargo
     volumes:
       - ..:/workspace
-      - ${HOME}/.gitconfig:${HOME}/.gitconfig:ro
-      - ${HOME}/.claude:${HOME}/.claude
-      - ${HOME}/.local/share/dev/piv-tokens:${HOME}/.local/share/dev/piv-tokens:ro
+      - ${HOME}/.claude:/home/dev/.claude
+      - ${HOME}/.claude.json:/home/dev/.claude.json
+      - ${HOME}/.local/share/dev/piv-tokens:/home/dev/.local/share/dev/piv-tokens:ro
+      - cargo-cache:/workspace/.cargo
       - /run/pcscd/pcscd.comm:/run/pcscd/pcscd.comm:ro
+
+volumes:
+  cargo-cache:
 ```
 
 ### Key Configuration Details
 
-**`userns_mode: keep-id`**: The podman-compose equivalent of `podman run --userns=keep-id`. Maps the invoking user's UID:GID to the same values inside the container, so files created on bind mounts have correct host ownership.
+**`x-podman: in_pod: false`**: Disables podman-compose's default behavior of creating a pod for the compose project. Pod creation conflicts with `userns_mode: keep-id` in some podman versions.
+
+**`userns_mode: keep-id`**: The podman-compose equivalent of `podman run --userns=keep-id`. Maps the invoking user's UID:GID to UID/GID 1000 inside the container, matching the `dev` user created in the Containerfile. Files created on bind mounts have correct host ownership.
 
 **`init: true`**: Runs a tiny init process (equivalent to `--init`) for proper signal handling and zombie process reaping.
 
 **`stdin_open: true` + `tty: true`**: Equivalent to `podman run -it`. Required for Claude Code's interactive TUI and for the shell recipe.
 
+**`HOME=/home/dev`**: Overrides the home directory to match the container's `dev` user. This ensures tools that resolve `$HOME` (git, cargo, claude) find the correct home directory regardless of how podman maps the host user.
+
 **`GIT_CONFIG_GLOBAL=/workspace/dev/gitconfig`**: Since the entire repository is mounted at `/workspace`, the `dev/gitconfig` file is already available inside the container at `/workspace/dev/gitconfig`. No separate bind mount needed — it piggybacks on the workspace mount.
 
-**`${HOME}` and `${TERM}` interpolation**: podman-compose interpolates environment variables from the host environment. `$HOME` expands to the current user's home directory, ensuring mounts land at the correct paths.
+**`CARGO_HOME=/workspace/.cargo`**: Overrides the default cargo home to a location backed by a named volume (`cargo-cache`). The Containerfile installs the Rust toolchain to `/opt/cargo` (read-only), but cargo needs a writable location for git checkouts, registry indexes, and compiled artifacts at runtime.
+
+**`${HOME}` and `${TERM}` interpolation**: podman-compose interpolates environment variables from the host environment. `$HOME` on the left side of volume mounts expands to the host user's home directory, while `/home/dev` on the right side is the fixed container path.
 
 **Volume details**:
 
-| Host Path                            | Container Path                        | Mode | Purpose                                    |
-|--------------------------------------|---------------------------------------|------|--------------------------------------------|
-| `..` (project root)                  | `/workspace`                          | rw   | Repository checkout (shared worktree)      |
-| `~/.gitconfig`                       | `~/.gitconfig`                        | ro   | Host git configuration (for include)       |
-| `~/.claude/`                         | `~/.claude/`                          | rw   | Claude Code config, auth, and memory       |
-| `~/.local/share/dev/piv-tokens`     | `~/.local/share/dev/piv-tokens`       | ro   | GitHub PAT for HTTPS push                  |
-| `/run/pcscd/pcscd.comm`            | `/run/pcscd/pcscd.comm`              | ro   | Host pcscd socket for YubiKey access       |
+| Host Path                        | Container Path                            | Mode | Purpose                                   |
+|----------------------------------|-------------------------------------------|------|-------------------------------------------|
+| `..` (project root)             | `/workspace`                              | rw   | Repository checkout (shared worktree)     |
+| `~/.claude/`                    | `/home/dev/.claude`                       | rw   | Claude Code config, auth, and memory      |
+| `~/.claude.json`                | `/home/dev/.claude.json`                  | rw   | Claude Code OAuth tokens                  |
+| `~/.local/share/dev/piv-tokens` | `/home/dev/.local/share/dev/piv-tokens`   | ro   | GitHub PAT for HTTPS push                 |
+| `cargo-cache` (named volume)    | `/workspace/.cargo`                       | rw   | Persistent cargo registry and build cache |
+| `/run/pcscd/pcscd.comm`         | `/run/pcscd/pcscd.comm`                   | ro   | Host pcscd socket for YubiKey access      |
 
-Note on `~/.claude/`: Mounted read-write because Claude Code writes session data, preferences, and memory during operation. All instances share this directory — Claude Code handles its own file-level coordination.
+Note on `~/.claude/` and `~/.claude.json`: Mounted read-write because Claude Code writes session data, preferences, and OAuth tokens during operation. All container instances share the same Claude Code identity and configuration.
+
+Note on `cargo-cache`: A named volume rather than a bind mount. This persists across container runs, avoiding repeated downloads of the crate registry and recompilation. The volume is managed by podman and survives `podman-compose down` (but not `down --rmi all` with volume pruning).
 
 ### Networking
 
@@ -312,11 +384,13 @@ Rebuilding is idempotent — podman layer caching makes subsequent builds fast. 
 The primary recipe. Launches an interactive Claude Code session inside the container:
 
 ```just
-dev:
-    podman-compose -f dev/compose.yaml run --rm dev claude --dangerously-skip-permissions
+dev *args:
+    podman-compose -f dev/compose.yaml run --rm dev claude --dangerously-skip-permissions {{ args }}
 ```
 
 `podman-compose run` creates a one-off container from the `dev` service definition. The `--rm` flag removes the container when the session ends. The `claude --dangerously-skip-permissions` command launches Claude Code with all tool permissions auto-approved — this is safe because the container itself is the sandbox boundary.
+
+The `*args` parameter accepts arbitrary additional arguments that are forwarded to the `claude` invocation. For example: `just dev --model sonnet`, `just dev --resume`, or `just dev -p "fix the build"`. When called without arguments, `just dev` behaves identically to a plain `claude --dangerously-skip-permissions` invocation.
 
 Each invocation in a separate terminal creates an independent container instance, all sharing the same workspace. This is how multiple Claude Code instances are launched concurrently.
 
@@ -373,8 +447,8 @@ build-image:
     podman-compose -f dev/compose.yaml build
 
 # Launch Claude Code in the development container
-dev:
-    podman-compose -f dev/compose.yaml run --rm dev claude --dangerously-skip-permissions
+dev *args:
+    podman-compose -f dev/compose.yaml run --rm dev claude --dangerously-skip-permissions {{ args }}
 
 # Open a shell in the development container
 shell:
@@ -411,31 +485,30 @@ The PAT must have at least `repo` scope for push access. This file is:
 - Bind-mounted read-only into the container
 - Used by git's `credential-store` helper, which reads it on every `git push`
 
-### `~/.claude/`
+### `~/.claude/` and `~/.claude.json`
 
-Claude Code's configuration directory containing:
+Claude Code uses two host paths:
 
-- `.claude.json` — OAuth tokens, preferences, MCP server config
-- `settings.json` — User-level settings
-- `CLAUDE.md` — User memory
-- Session and cache data
+- **`~/.claude/`** — Configuration directory containing `settings.json` (user-level settings), `CLAUDE.md` (user memory), and session/cache data. Bind-mounted read-write to `/home/dev/.claude`.
+- **`~/.claude.json`** — OAuth tokens and preferences. Bind-mounted read-write as a separate file to `/home/dev/.claude.json`.
 
-This directory is bind-mounted read-write. All container instances share the same Claude Code identity and configuration.
+Both are mounted read-write because Claude Code writes session data, preferences, and OAuth tokens during operation. All container instances share the same Claude Code identity and configuration.
 
 ## Security Considerations
 
 ### Container Isolation
 
 - The container runs rootless via podman — no root privileges on host
-- `userns_mode: keep-id` means processes inside run as the host user's UID, not root
+- `userns_mode: keep-id` maps the host user's UID to the container's `dev` user (UID 1000)
+- The `dev` user has passwordless sudo inside the container, but this grants no host privileges
 - The container has no `privileged` flag, no `cap_add`, no elevated capabilities
 - Network access is outbound-only via slirp4netns/pasta
 
 ### Sensitive Data
 
 - GitHub PAT is in a host file, bind-mounted read-only — never copied into the image
-- Claude Code tokens are in `~/.claude/`, bind-mounted — never copied into the image
-- The host's `~/.gitconfig` is read-only — the container cannot modify host git config
+- Claude Code tokens are in `~/.claude/` and `~/.claude.json`, bind-mounted — never copied into the image
+- The host's `~/.gitconfig` is NOT mounted — the container uses its own `dev/gitconfig` via `GIT_CONFIG_GLOBAL`, isolating the container from host git settings
 - The pcscd socket is read-only — the container can communicate with YubiKey but cannot interfere with the daemon
 
 ### YubiKey PIN Handling
