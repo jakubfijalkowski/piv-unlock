@@ -108,7 +108,7 @@ Implement ECDH using the YubiKey's private key. This is the core operation for d
 - Integration test: `test_ecdh_without_pin` — generate key with `PinPolicy::Never`, ECDH with `pin=None` succeeds
 - Integration test: `test_wrong_pin_returns_error` — generate key with `PinPolicy::Always`, ECDH with wrong PIN returns `PivError::WrongPin`, then verify correct PIN works and resets retry counter
 
-### [ ] Task 2.7: PivManager — PIN and management key changes
+### [x] Task 2.7: PivManager — PIN and management key changes
 
 Implement PIN and management key change operations, plus management key helper functions.
 

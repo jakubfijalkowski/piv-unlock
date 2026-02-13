@@ -5,7 +5,7 @@ use p256::ecdh::SharedSecret;
 use p256::PublicKey;
 use yubikey::piv::{self, AlgorithmId, SlotAlgorithmId, SlotId};
 use yubikey::reader::Context;
-use yubikey::{MgmKey, Serial, YubiKey};
+use yubikey::{MgmAlgorithmId, MgmKey, Serial, Version, YubiKey};
 
 /// Manager for PIV operations
 pub struct PivManager {
@@ -199,6 +199,96 @@ impl PivManager {
             .map_err(|_| PivError::EcdhFailed)?;
         Ok(SharedSecret::from(field_bytes))
     }
+
+    /// Change the YubiKey PIV PIN
+    pub fn change_pin(
+        &self,
+        yubikey: &mut YubiKey,
+        old_pin: &[u8],
+        new_pin: &[u8],
+    ) -> Result<(), PivError> {
+        yubikey.change_pin(old_pin, new_pin).map_err(|e| match e {
+            yubikey::Error::WrongPin { tries } => PivError::WrongPin {
+                attempts_remaining: tries,
+            },
+            yubikey::Error::PinLocked => PivError::PinLocked,
+            other => PivError::YubiKey(other),
+        })
+    }
+
+    /// Change the management key
+    ///
+    /// Authenticates with the current management key, then sets the new one.
+    pub fn change_mgm_key(
+        &self,
+        yubikey: &mut YubiKey,
+        current_mgm_key: &MgmKey,
+        new_mgm_key: &MgmKey,
+    ) -> Result<(), PivError> {
+        yubikey.authenticate(current_mgm_key).map_err(|e| match e {
+            yubikey::Error::AuthenticationError => PivError::WrongMgmKey,
+            other => PivError::YubiKey(other),
+        })?;
+
+        new_mgm_key
+            .set_manual(yubikey, false)
+            .map_err(PivError::YubiKey)
+    }
+
+    /// Get the default management key for a YubiKey
+    ///
+    /// Returns the factory default key with the appropriate algorithm
+    /// based on firmware version (3DES for <5.7, AES-192 for >=5.7).
+    pub fn get_default_mgm_key(yubikey: &YubiKey) -> Result<MgmKey, PivError> {
+        MgmKey::get_default(yubikey).map_err(PivError::YubiKey)
+    }
+
+    /// Parse a management key from a hex string
+    ///
+    /// Algorithm is inferred from hex length:
+    /// - 32 hex chars (16 bytes) → AES-128
+    /// - 48 hex chars (24 bytes) → 3DES or AES-192 (based on firmware version)
+    /// - 64 hex chars (32 bytes) → AES-256
+    pub fn parse_mgm_key(hex_string: &str, version: &Version) -> Result<MgmKey, PivError> {
+        let bytes = decode_hex(hex_string).ok_or_else(|| {
+            PivError::DeviceError(format!(
+                "Invalid hex string for management key: {hex_string:?}"
+            ))
+        })?;
+
+        let alg = match bytes.len() {
+            16 => MgmAlgorithmId::Aes128,
+            24 => {
+                // Disambiguate by firmware version: 5.7+ uses AES-192, older uses 3DES
+                if version.major > 5 || (version.major == 5 && version.minor >= 7) {
+                    MgmAlgorithmId::Aes192
+                } else {
+                    MgmAlgorithmId::ThreeDes
+                }
+            }
+            32 => MgmAlgorithmId::Aes256,
+            _ => {
+                return Err(PivError::DeviceError(format!(
+                    "Invalid management key length: {} hex chars (expected 32, 48, or 64)",
+                    hex_string.len()
+                )));
+            }
+        };
+
+        MgmKey::from_bytes(&bytes, Some(alg))
+            .map_err(|e| PivError::DeviceError(format!("Invalid management key: {e}")))
+    }
+}
+
+/// Decode a hex string to bytes. Returns None if the string is invalid hex.
+fn decode_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
 }
 
 #[cfg(all(test, feature = "integration"))]
@@ -387,5 +477,174 @@ mod tests {
             &ephemeral_pk,
         );
         assert!(result.is_ok(), "Correct PIN should succeed after wrong PIN");
+    }
+
+    #[test]
+    fn test_change_pin_and_restore() {
+        use p256::ecdh::EphemeralSecret;
+        use rand_core::OsRng;
+
+        // Generate key with PinPolicy::Once so ECDH requires PIN
+        let (mut yk, device_pubkey) = test_harness::generate_test_key();
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+        let default_pin = crate::piv::test_defaults::PIN;
+        let new_pin = b"654321";
+
+        // Change PIN
+        manager
+            .change_pin(&mut yk, default_pin, new_pin)
+            .expect("Failed to change PIN");
+
+        // Verify ECDH works with new PIN
+        let ephemeral_sk = EphemeralSecret::try_from_rng(&mut OsRng)
+            .expect("Failed to generate ephemeral secret");
+        let ephemeral_pk = PublicKey::from(&ephemeral_sk);
+        let hw_shared = manager
+            .ecdh(&mut yk, Some(new_pin), &ephemeral_pk)
+            .expect("ECDH with new PIN failed");
+        let sw_shared = ephemeral_sk.diffie_hellman(&device_pubkey);
+        assert_eq!(hw_shared.raw_secret_bytes(), sw_shared.raw_secret_bytes());
+
+        // Restore default PIN
+        manager
+            .change_pin(&mut yk, new_pin, default_pin)
+            .expect("Failed to restore default PIN");
+    }
+
+    #[test]
+    fn test_change_mgm_key_and_restore() {
+        let mut yk = test_harness::open_test_yubikey();
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+
+        let default_mgm =
+            PivManager::get_default_mgm_key(&yk).expect("Failed to get default mgm key");
+
+        // Create a new management key (3DES needs three distinct 8-byte sub-keys)
+        let new_bytes = [
+            8, 7, 6, 5, 4, 3, 2, 1, 9, 8, 7, 6, 5, 4, 3, 2, 10, 9, 8, 7, 6, 5, 4, 3,
+        ];
+        let new_mgm = MgmKey::from_bytes(new_bytes, Some(yubikey::MgmAlgorithmId::ThreeDes))
+            .expect("Failed to create new mgm key");
+
+        // Change management key
+        manager
+            .change_mgm_key(&mut yk, &default_mgm, &new_mgm)
+            .expect("Failed to change mgm key");
+
+        // Verify new key authenticates (generate_key requires auth)
+        let pubkey = manager
+            .generate_key(&mut yk, &new_mgm)
+            .expect("Key gen with new mgm key failed");
+        assert_eq!(
+            pubkey.to_encoded_point(false).as_bytes().len(),
+            65,
+            "Generated key should be 65 bytes uncompressed"
+        );
+
+        // Restore default management key
+        manager
+            .change_mgm_key(&mut yk, &new_mgm, &default_mgm)
+            .expect("Failed to restore default mgm key");
+
+        // Verify default key works again
+        yk.authenticate(&default_mgm)
+            .expect("Default mgm key should work after restore");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decode_hex_valid() {
+        assert_eq!(decode_hex(""), Some(vec![]));
+        assert_eq!(decode_hex("00"), Some(vec![0]));
+        assert_eq!(decode_hex("ff"), Some(vec![255]));
+        assert_eq!(decode_hex("0102030405060708"), Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(decode_hex("AABB"), Some(vec![0xAA, 0xBB]));
+    }
+
+    #[test]
+    fn test_decode_hex_invalid() {
+        assert_eq!(decode_hex("0"), None); // odd length
+        assert_eq!(decode_hex("gg"), None); // not hex
+        assert_eq!(decode_hex("0g"), None); // partially invalid
+    }
+
+    #[test]
+    fn test_parse_mgm_key_32_hex_aes128() {
+        let version = Version {
+            major: 5,
+            minor: 4,
+            patch: 0,
+        };
+        let hex = "0102030405060708090a0b0c0d0e0f10"; // 32 hex = 16 bytes = AES-128
+        let key = PivManager::parse_mgm_key(hex, &version).expect("Failed to parse AES-128 key");
+        assert_eq!(key.algorithm_id(), MgmAlgorithmId::Aes128);
+    }
+
+    #[test]
+    fn test_parse_mgm_key_48_hex_3des() {
+        // Firmware <5.7: 48 hex chars → 3DES
+        let version = Version {
+            major: 5,
+            minor: 4,
+            patch: 0,
+        };
+        // 3DES requires three distinct 8-byte sub-keys (weak key check)
+        let hex = "a1b2c3d4e5f60718b2c3d4e5f6071829c3d4e5f607182930"; // 48 hex = 24 bytes
+        let key = PivManager::parse_mgm_key(hex, &version).expect("Failed to parse 3DES key");
+        assert_eq!(key.algorithm_id(), MgmAlgorithmId::ThreeDes);
+    }
+
+    #[test]
+    fn test_parse_mgm_key_48_hex_aes192() {
+        // Firmware >=5.7: 48 hex chars → AES-192
+        let version = Version {
+            major: 5,
+            minor: 7,
+            patch: 0,
+        };
+        let hex = "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718"; // 48 hex = 24 bytes
+        let key = PivManager::parse_mgm_key(hex, &version).expect("Failed to parse AES-192 key");
+        assert_eq!(key.algorithm_id(), MgmAlgorithmId::Aes192);
+    }
+
+    #[test]
+    fn test_parse_mgm_key_64_hex_aes256() {
+        let version = Version {
+            major: 5,
+            minor: 4,
+            patch: 0,
+        };
+        let hex = "0102030405060708090a0b0c0d0e0f100102030405060708090a0b0c0d0e0f10"; // 64 hex = 32 bytes
+        let key = PivManager::parse_mgm_key(hex, &version).expect("Failed to parse AES-256 key");
+        assert_eq!(key.algorithm_id(), MgmAlgorithmId::Aes256);
+    }
+
+    #[test]
+    fn test_parse_mgm_key_invalid_hex() {
+        let version = Version {
+            major: 5,
+            minor: 4,
+            patch: 0,
+        };
+        let result = PivManager::parse_mgm_key("not-hex", &version);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_mgm_key_wrong_length() {
+        let version = Version {
+            major: 5,
+            minor: 4,
+            patch: 0,
+        };
+        // 20 hex chars = 10 bytes — not a valid length
+        let result = PivManager::parse_mgm_key("0102030405060708090a", &version);
+        assert!(result.is_err());
     }
 }
