@@ -8,7 +8,7 @@ Podman-based dev environment per `specs/dev-environment.md`. Created `dev/Contai
 
 Library-only phase implementing the `piv` module for YubiKey interaction and the `pinentry` module for secure credential collection. After this phase, integration tests can generate keys, perform ECDH, and change PINs/management keys on a real YubiKey.
 
-### [ ] Task 2.1: Project structure, dependencies, and error types
+### [x] Task 2.1: Project structure, dependencies, and error types
 
 Set up the module hierarchy and add PIV-related dependencies to `Cargo.toml`.
 

@@ -1,2 +1,8 @@
 # Divergences from Implementation Plan
 
+## Task 2.1: Pre-release dependency version pinning
+
+The yubikey git dependency uses pre-release crypto crates (`p256 =0.14.0-pre.11`, `elliptic-curve 0.14.0-rc.14`, etc.). The plan specified `p256 0.13`, `elliptic-curve 0.13`, `rand 0.8`, and `thiserror 1.0`. These stable versions conflict with the yubikey crate's pre-release dependency tree (duplicate incompatible `p256` versions). We use the matching pre-release versions instead: `p256 =0.14.0-pre.11`, `elliptic-curve =0.14.0-rc.14`, `rand 0.9`, `thiserror 2`.
+
+Additionally, several transitive pre-release dependencies must be pinned to exact versions from the yubikey crate's own Cargo.lock to avoid breaking API changes in newer pre-release versions (e.g. `crypto-bigint 0.7.0-rc.25+` introduced `ctutils` with an incompatible `Choice` type that breaks `primefield` compilation). Pinned transitive deps: `crypto-bigint =0.7.0-rc.6`, `digest =0.11.0-rc.1`, `hkdf =0.13.0-rc.1`, `hmac =0.13.0-rc.1`, `crypto-common =0.2.0-rc.4`, `hybrid-array =0.4.0`, `rfc6979 =0.5.0-rc.1`, `crypto-primes =0.7.0-pre.3`.
+
