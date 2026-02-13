@@ -45,6 +45,24 @@ pub fn open_test_yubikey() -> YubiKey {
     yubikey
 }
 
+/// Generate a test key in the test slot (R20) using the default management key.
+///
+/// Returns the YubiKey (still open) and the generated public key.
+pub fn generate_test_key() -> (YubiKey, p256::PublicKey) {
+    use super::manager::PivManager;
+
+    let mut yk = open_test_yubikey();
+    let config = test_piv_config();
+    let manager = PivManager::with_config(config);
+
+    let default_mgm = MgmKey::get_default(&yk).expect("Failed to get default mgm key");
+    let pubkey = manager
+        .generate_key(&mut yk, &default_mgm)
+        .expect("Failed to generate test key");
+
+    (yk, pubkey)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,7 +3,7 @@ use super::types::{PivConfig, SlotInfo, YubiKeyInfo};
 use p256::PublicKey;
 use yubikey::piv::{self, AlgorithmId, SlotAlgorithmId, SlotId};
 use yubikey::reader::Context;
-use yubikey::{Serial, YubiKey};
+use yubikey::{MgmKey, Serial, YubiKey};
 
 /// Manager for PIV operations
 pub struct PivManager {
@@ -120,6 +120,39 @@ impl PivManager {
 
         Ok(Some((public_key, slot_info)))
     }
+
+    /// Generate a new ECC P-256 key in the configured slot
+    ///
+    /// Requires management key authentication (not PIN).
+    pub fn generate_key(
+        &self,
+        yubikey: &mut YubiKey,
+        mgm_key: &MgmKey,
+    ) -> Result<PublicKey, PivError> {
+        // Authenticate with management key
+        yubikey.authenticate(mgm_key).map_err(|e| match e {
+            yubikey::Error::AuthenticationError => PivError::WrongMgmKey,
+            other => PivError::YubiKey(other),
+        })?;
+
+        // Generate key in the configured retired slot
+        let slot = SlotId::Retired(self.config.slot);
+        let spki = piv::generate(
+            yubikey,
+            slot,
+            AlgorithmId::EccP256,
+            self.config.pin_policy,
+            self.config.touch_policy,
+        )
+        .map_err(|e| PivError::KeyGenerationFailed(format!("{e}")))?;
+
+        // Parse public key from SPKI
+        let key_bytes = spki.subject_public_key.raw_bytes();
+        let public_key = PublicKey::from_sec1_bytes(key_bytes)
+            .map_err(|_| PivError::KeyGenerationFailed("Failed to parse generated public key".into()))?;
+
+        Ok(public_key)
+    }
 }
 
 #[cfg(all(test, feature = "integration"))]
@@ -172,5 +205,48 @@ mod tests {
         let result = manager.check_slot(&mut yk);
         // Either None (empty) or Some (key from previous test) — both are valid
         assert!(result.is_ok(), "check_slot failed: {result:?}");
+    }
+
+    #[test]
+    fn test_generate_ecc_p256_key() {
+        use elliptic_curve::sec1::ToEncodedPoint;
+
+        let (_yk, pubkey) = test_harness::generate_test_key();
+        // Verify uncompressed SEC1 point: 65 bytes starting with 0x04
+        let encoded = pubkey.to_encoded_point(false);
+        let bytes = encoded.as_bytes();
+        assert_eq!(bytes.len(), 65, "Uncompressed P-256 point should be 65 bytes");
+        assert_eq!(bytes[0], 0x04, "Uncompressed point should start with 0x04");
+    }
+
+    #[test]
+    fn test_generate_key_wrong_mgm() {
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+        let mut yk = test_harness::open_test_yubikey();
+
+        // Create a wrong management key (all zeros)
+        let wrong_bytes = [0u8; 24];
+        let wrong_mgm = MgmKey::from_bytes(wrong_bytes, Some(yubikey::MgmAlgorithmId::ThreeDes))
+            .expect("Failed to create wrong mgm key");
+
+        let result = manager.generate_key(&mut yk, &wrong_mgm);
+        assert!(
+            matches!(result, Err(PivError::WrongMgmKey)),
+            "Expected WrongMgmKey, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_check_slot_returns_key_info() {
+        let (mut yk, _pubkey) = test_harness::generate_test_key();
+        let config = test_harness::test_piv_config();
+        let manager = PivManager::with_config(config);
+
+        let result = manager.check_slot(&mut yk).expect("check_slot failed");
+        let (pk, info) = result.expect("Expected Some for populated slot");
+        assert_eq!(info.algorithm, AlgorithmId::EccP256);
+        // Public key should match what was generated
+        assert_eq!(pk, _pubkey);
     }
 }

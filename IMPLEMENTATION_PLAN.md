@@ -74,7 +74,7 @@ Implement reading a slot's public key and metadata.
 - Integration test: `test_check_empty_slot` — on a fresh YubiKey, `check_slot()` on R20 returns `None` (or returns a key if one was previously generated — test both paths)
 - Integration test: `test_check_slot_after_generation` — generate a key in R20 (directly via yubikey crate), then verify `check_slot()` returns `Some` with `AlgorithmId::EccP256`
 
-### [ ] Task 2.5: PivManager — key generation (generate_key)
+### [x] Task 2.5: PivManager — key generation (generate_key)
 
 Implement ECC P-256 key generation in a retired slot.
 
