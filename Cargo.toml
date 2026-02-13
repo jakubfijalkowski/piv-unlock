@@ -22,6 +22,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 aes-gcm = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
 # Pin transitive pre-release deps to the exact set from yubikey's Cargo.lock.
 # Without these pins, cargo resolves to newer pre-release versions that have
 # incompatible API changes (e.g. crypto-bigint 0.7.0-rc.25+ introduces ctutils

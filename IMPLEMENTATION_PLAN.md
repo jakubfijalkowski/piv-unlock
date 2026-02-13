@@ -313,7 +313,7 @@ Validate the full encryption round-trip using hardware ECDH on a real YubiKey.
 
 After this phase, the user can run `piv-keyring-unlock init` to create a vault with their first YubiKey, and manage enrolled devices with `device add/list/remove`. The CLI framework (clap, logging, global options) is established here.
 
-### [ ] Task 4.1: Vault data structures and serialization
+### [x] Task 4.1: Vault data structures and serialization
 
 Implement the vault data model types and their JSON serialization.
 
