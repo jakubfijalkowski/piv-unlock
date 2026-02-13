@@ -1,3 +1,4 @@
+pub mod device;
 pub mod init;
 
 use clap::{Parser, Subcommand, ValueEnum};

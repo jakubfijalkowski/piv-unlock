@@ -309,7 +309,7 @@ Validate the full encryption round-trip using hardware ECDH on a real YubiKey.
 **Testing:**
 - All tests above pass with `cargo test --features integration` and a connected factory-default YubiKey
 
-## [ ] Phase 4: Vault & Device Management
+## [x] Phase 4: Vault & Device Management
 
 After this phase, the user can run `piv-keyring-unlock init` to create a vault with their first YubiKey, and manage enrolled devices with `device add/list/remove`. The CLI framework (clap, logging, global options) is established here.
 
@@ -444,7 +444,7 @@ Implement the `init` subcommand that creates a new vault with the first YubiKey.
 - Integration test: `test_init_fails_if_vault_exists` — create vault first, then init should fail with `AlreadyExists`
 - Integration test: `test_init_generates_key_and_enrolls` — init with empty slot, verify key generated and device enrolled
 
-### [ ] Task 4.6: Device add command
+### [x] Task 4.6: Device add command
 
 Implement the `device add` subcommand for enrolling additional YubiKeys.
 
@@ -470,7 +470,7 @@ Implement the `device add` subcommand for enrolling additional YubiKeys.
 - Integration test: `test_device_add_encrypts_master_key` — programmatically create vault with one device, then add the same device again (using a different slot conceptually), verify encrypted_master_key is present for new entry
 - Note: full two-device workflow requires 2 YubiKeys and is a manual test per testing spec
 
-### [ ] Task 4.7: Device list and device remove commands
+### [x] Task 4.7: Device list and device remove commands
 
 Implement `device list` and `device remove` subcommands.
 

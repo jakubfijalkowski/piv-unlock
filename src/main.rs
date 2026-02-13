@@ -38,14 +38,18 @@ fn run(cli: Cli) -> Result<()> {
             )
         }
         Commands::Device { subcommand } => match subcommand {
-            DeviceCommands::Add { .. } => {
-                bail!("device add command not yet implemented");
+            DeviceCommands::Add { name } => {
+                let piv_mgr = piv::PivManager::new();
+                cli::device::run_add(
+                    &vault_path,
+                    name.as_deref(),
+                    &piv_mgr,
+                    None, // PIN will be prompted via pinentry in future
+                )
             }
-            DeviceCommands::List => {
-                bail!("device list command not yet implemented");
-            }
-            DeviceCommands::Remove { .. } => {
-                bail!("device remove command not yet implemented");
+            DeviceCommands::List => cli::device::run_list(&vault_path),
+            DeviceCommands::Remove { serial } => {
+                cli::device::run_remove(&vault_path, serial)
             }
         },
         Commands::Secret { subcommand } => match subcommand {
