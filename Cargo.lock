@@ -844,6 +844,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "hybrid-array",
+ "libc",
  "log",
  "p256",
  "rand",

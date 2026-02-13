@@ -2,6 +2,8 @@ mod action;
 mod cli;
 mod crypto;
 mod keyring;
+mod memory;
+mod notify;
 mod pinentry;
 mod piv;
 mod vault;
@@ -13,6 +15,7 @@ use cli::{Cli, Commands, DeviceCommands, PivCommands, SecretCommands};
 fn main() {
     let cli = Cli::parse();
     cli::init_logging(cli.verbose);
+    memory::init_memory_protection();
 
     if let Err(e) = run(cli) {
         eprintln!("Error: {e:#}");
@@ -92,20 +95,26 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Commands::Piv { subcommand } => match subcommand {
-            PivCommands::Status => {
-                bail!("piv status command not yet implemented");
+        Commands::Piv { subcommand } => {
+            let piv_mgr = piv::PivManager::new();
+            match subcommand {
+                PivCommands::Status => {
+                    let vp = if vault_path.exists() {
+                        Some(vault_path.as_path())
+                    } else {
+                        None
+                    };
+                    cli::piv_cmds::run_status(vp, &piv_mgr)
+                }
+                PivCommands::Test => {
+                    cli::piv_cmds::run_test(&vault_path, &piv_mgr, None)
+                }
+                PivCommands::ChangePin => cli::piv_cmds::run_change_pin(&piv_mgr),
+                PivCommands::ChangeMgmKey => {
+                    cli::piv_cmds::run_change_mgm_key(&piv_mgr)
+                }
             }
-            PivCommands::Test => {
-                bail!("piv test command not yet implemented");
-            }
-            PivCommands::ChangePin => {
-                bail!("piv change-pin command not yet implemented");
-            }
-            PivCommands::ChangeMgmKey => {
-                bail!("piv change-mgm-key command not yet implemented");
-            }
-        },
+        }
         Commands::Unlock { dry_run } => {
             let piv_mgr = piv::PivManager::new();
             cli::unlock::run(&vault_path, dry_run, &piv_mgr, None)

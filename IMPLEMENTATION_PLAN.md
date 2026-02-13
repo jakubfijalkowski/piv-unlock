@@ -735,11 +735,11 @@ Implement the `unlock-keyring` subcommand as a shortcut.
 - Unit test: `test_unlock_keyring_no_action_errors` — vault with no unlock-keyring actions, expect error
 - Manual test: with GNOME session, verify end-to-end keyring unlock
 
-## [ ] Phase 7: PIV CLI Commands & Polish
+## [~] Phase 7: PIV CLI Commands & Polish
 
 After this phase, the tool is feature-complete. Users can inspect PIV status, test decryption, change PINs/management keys, and benefit from touch notifications, touch timeout, memory protection, and automatic device selection.
 
-### [ ] Task 7.1: PIV status command
+### [x] Task 7.1: PIV status command
 
 Implement `piv status` subcommand.
 
@@ -757,7 +757,7 @@ Implement `piv status` subcommand.
 - Integration test: `test_piv_status_shows_device` — with connected YubiKey, verify output contains serial number
 - Manual test: verify output formatting matches spec examples
 
-### [ ] Task 7.2: PIV test command
+### [x] Task 7.2: PIV test command
 
 Implement `piv test` subcommand to test decryption with a connected YubiKey.
 
@@ -775,7 +775,7 @@ Implement `piv test` subcommand to test decryption with a connected YubiKey.
 - Integration test: `test_piv_test_succeeds` — with enrolled device, programmatically test decryption
 - Manual test: run `piv-keyring-unlock piv test` interactively
 
-### [ ] Task 7.3: PIV change-pin and change-mgm-key commands
+### [x] Task 7.3: PIV change-pin and change-mgm-key commands
 
 Implement `piv change-pin` and `piv change-mgm-key` subcommands.
 
@@ -821,7 +821,7 @@ Implement the try-all device selection for unlock operations.
 - Unit test: `test_device_selection_skips_failed` — mock scenario where first enrolled device fails ECDH, second succeeds
 - Unit test: `test_device_selection_all_fail` — all enrolled devices fail, verify error contains all failure reasons
 
-### [ ] Task 7.5: Notify module (D-Bus desktop notifications)
+### [x] Task 7.5: Notify module (D-Bus desktop notifications)
 
 Implement desktop notifications for touch prompts.
 
@@ -858,7 +858,7 @@ Implement application-level timeout for ECDH operations when touch is required.
 - Integration test: with `TouchPolicy::Never`, ECDH completes without timeout machinery (no regression)
 - Manual test: generate key with `--touch-policy always`, verify timeout triggers if touch is withheld
 
-### [ ] Task 7.7: Memory protection (mlock, PR_SET_DUMPABLE)
+### [x] Task 7.7: Memory protection (mlock, PR_SET_DUMPABLE)
 
 Implement process-level and per-allocation memory protection.
 

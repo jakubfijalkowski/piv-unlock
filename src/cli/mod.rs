@@ -1,5 +1,6 @@
 pub mod device;
 pub mod init;
+pub mod piv_cmds;
 pub mod rotate;
 pub mod secret;
 pub mod unlock;
