@@ -267,7 +267,7 @@ Implement ECIES decryption using a pre-computed shared secret (from YubiKey or s
 - Unit test: `test_decrypt_corrupted_ciphertext` — modify ciphertext bytes, expect `CryptoError::DecryptionFailed`
 - Unit test: `test_decrypt_invalid_nonce_length` — manually construct `EciesEncryptedData` with wrong nonce length, expect `CryptoError::InvalidNonceLength`
 
-### [ ] Task 3.6: Secret encryption (encrypt_secret, decrypt_secret with AAD)
+### [x] Task 3.6: Secret encryption (encrypt_secret, decrypt_secret with AAD)
 
 Implement AES-256-GCM secret encryption with AAD binding.
 
