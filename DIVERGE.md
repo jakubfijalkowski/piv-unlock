@@ -14,3 +14,11 @@ The plan specified `sha2 = "0.10"` but this uses `digest 0.10` (stable), which i
 
 In rand_core 0.9, `OsRng` implements `TryCryptoRng` (fallible) instead of `CryptoRng` (infallible). The `EphemeralSecret::random(&mut OsRng)` API no longer works. Integration tests use `EphemeralSecret::try_from_rng(&mut OsRng).unwrap()` instead, importing `OsRng` from `rand_core` rather than `rand::rngs`.
 
+## Task 7.5: Notify module uses notify-send instead of zbus D-Bus
+
+The plan specified using `zbus = "4"` for D-Bus desktop notifications. Instead, the notify module uses `notify-send` (a CLI tool) via `std::process::Command`. This avoids adding the heavy `zbus` dependency and its async runtime. The module gracefully degrades when `notify-send` is not available. The `close_notification` method was not implemented since `notify-send` doesn't support programmatic notification dismissal.
+
+## Task 7.6: Touch timeout uses scoped threads
+
+The plan specified spawning ECDH on a separate thread with a join deadline. The implementation uses `std::thread::scope` with `mpsc::channel` + `recv_timeout` for safety. Because scoped threads must be joined before the scope exits, the total blocking time may exceed the configured timeout if the hardware ECDH call blocks longer (bounded by hardware/PCSC transport timeouts). This is an acceptable trade-off for memory safety and correct borrow handling.
+

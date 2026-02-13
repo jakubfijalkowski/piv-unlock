@@ -8,7 +8,7 @@ mod pinentry;
 mod piv;
 mod vault;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use clap::Parser;
 use cli::{Cli, Commands, DeviceCommands, PivCommands, SecretCommands};
 
@@ -23,10 +23,23 @@ fn main() {
     }
 }
 
+/// Create a PivManager, optionally overriding the touch timeout.
+fn make_piv_manager(touch_timeout: Option<u64>) -> piv::PivManager {
+    match touch_timeout {
+        Some(secs) => {
+            let mut config = piv::PivConfig::default();
+            config.touch_timeout_secs = secs;
+            piv::PivManager::with_config(config)
+        }
+        None => piv::PivManager::new(),
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
     let vault_path = cli
         .vault_path
         .unwrap_or_else(vault::Vault::default_path);
+    let touch_timeout = cli.touch_timeout;
 
     match cli.command {
         Commands::Init {
@@ -44,7 +57,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Commands::Device { subcommand } => match subcommand {
             DeviceCommands::Add { name } => {
-                let piv_mgr = piv::PivManager::new();
+                let piv_mgr = make_piv_manager(touch_timeout);
                 cli::device::run_add(
                     &vault_path,
                     name.as_deref(),
@@ -58,7 +71,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         },
         Commands::Secret { subcommand } => {
-            let piv_mgr = piv::PivManager::new();
+            let piv_mgr = make_piv_manager(touch_timeout);
             match subcommand {
                 SecretCommands::Add { id, description } => {
                     cli::secret::run_add(
@@ -96,7 +109,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Commands::Piv { subcommand } => {
-            let piv_mgr = piv::PivManager::new();
+            let piv_mgr = make_piv_manager(touch_timeout);
             match subcommand {
                 PivCommands::Status => {
                     let vp = if vault_path.exists() {
@@ -116,15 +129,15 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Commands::Unlock { dry_run } => {
-            let piv_mgr = piv::PivManager::new();
+            let piv_mgr = make_piv_manager(touch_timeout);
             cli::unlock::run(&vault_path, dry_run, &piv_mgr, None)
         }
         Commands::UnlockKeyring => {
-            let piv_mgr = piv::PivManager::new();
+            let piv_mgr = make_piv_manager(touch_timeout);
             cli::unlock::run_unlock_keyring(&vault_path, &piv_mgr, None)
         }
         Commands::RotateMasterKey => {
-            let piv_mgr = piv::PivManager::new();
+            let piv_mgr = make_piv_manager(touch_timeout);
             cli::rotate::run(&vault_path, &piv_mgr, None)
         }
     }

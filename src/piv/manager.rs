@@ -3,9 +3,25 @@ use super::types::{PivConfig, SlotInfo, YubiKeyInfo};
 use elliptic_curve::sec1::ToEncodedPoint;
 use p256::ecdh::SharedSecret;
 use p256::PublicKey;
+use std::sync::mpsc;
+use std::time::Duration;
 use yubikey::piv::{self, AlgorithmId, SlotAlgorithmId, SlotId};
 use yubikey::reader::Context;
 use yubikey::{MgmAlgorithmId, MgmKey, Serial, Version, YubiKey};
+
+/// Minimum allowed touch timeout in seconds.
+const MIN_TOUCH_TIMEOUT: u64 = 5;
+/// Maximum allowed touch timeout in seconds.
+const MAX_TOUCH_TIMEOUT: u64 = 120;
+
+/// Clamp a touch timeout value to [5, 120] seconds.
+/// Returns 0 unchanged (meaning no timeout).
+pub fn clamp_touch_timeout(secs: u64) -> u64 {
+    if secs == 0 {
+        return 0;
+    }
+    secs.clamp(MIN_TOUCH_TIMEOUT, MAX_TOUCH_TIMEOUT)
+}
 
 /// Manager for PIV operations
 pub struct PivManager {
@@ -160,13 +176,17 @@ impl PivManager {
     ///
     /// If the slot's PIN policy requires it, provide a PIN. This method does
     /// not manage user interaction (notifications or prompts).
+    ///
+    /// If touch timeout is configured and > 0, the ECDH operation runs on a
+    /// scoped thread with a channel-based timeout. If the hardware call does
+    /// not complete within the timeout, returns `PivError::TouchTimeout`.
     pub fn ecdh(
         &self,
         yubikey: &mut YubiKey,
         pin: Option<&[u8]>,
         ephemeral_pubkey: &PublicKey,
     ) -> Result<SharedSecret, PivError> {
-        // Verify PIN if provided
+        // Verify PIN if provided (before potential touch)
         if let Some(pin) = pin {
             yubikey.verify_pin(pin).map_err(|e| match e {
                 yubikey::Error::WrongPin { tries } => PivError::WrongPin {
@@ -177,13 +197,73 @@ impl PivManager {
             })?;
         }
 
+        let timeout_secs = clamp_touch_timeout(self.config.touch_timeout_secs);
+
+        if timeout_secs > 0 {
+            self.ecdh_with_timeout(yubikey, ephemeral_pubkey, timeout_secs)
+        } else {
+            self.ecdh_inner(yubikey, ephemeral_pubkey)
+        }
+    }
+
+    /// ECDH with a timeout via scoped thread + channel.
+    ///
+    /// The ECDH hardware call runs in a scoped thread. We wait on a channel
+    /// with `recv_timeout`. If the timeout fires, we return `TouchTimeout`.
+    /// The scoped thread is guaranteed to join before this function returns.
+    fn ecdh_with_timeout(
+        &self,
+        yubikey: &mut YubiKey,
+        ephemeral_pubkey: &PublicKey,
+        timeout_secs: u64,
+    ) -> Result<SharedSecret, PivError> {
+        let (tx, rx) = mpsc::channel();
+        let slot = self.config.slot;
+
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let result = Self::ecdh_raw(yubikey, ephemeral_pubkey, slot);
+                let _ = tx.send(result);
+            });
+
+            match rx.recv_timeout(Duration::from_secs(timeout_secs)) {
+                Ok(result) => result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    log::warn!("Touch timeout after {} seconds", timeout_secs);
+                    // The scoped thread is still running; it will be joined
+                    // at the end of this scope (bounded by hardware timeout).
+                    Err(PivError::TouchTimeout { timeout_secs })
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(PivError::EcdhFailed)
+                }
+            }
+        })
+    }
+
+    /// Direct ECDH without timeout wrapping.
+    fn ecdh_inner(
+        &self,
+        yubikey: &mut YubiKey,
+        ephemeral_pubkey: &PublicKey,
+    ) -> Result<SharedSecret, PivError> {
+        Self::ecdh_raw(yubikey, ephemeral_pubkey, self.config.slot)
+    }
+
+    /// Raw ECDH operation (no PIN, no timeout). Used by both timeout and
+    /// non-timeout paths.
+    fn ecdh_raw(
+        yubikey: &mut YubiKey,
+        ephemeral_pubkey: &PublicKey,
+        slot: yubikey::piv::RetiredSlotId,
+    ) -> Result<SharedSecret, PivError> {
         // Serialize ephemeral public key to uncompressed SEC1 bytes (65 bytes)
         let encoded_point = ephemeral_pubkey.to_encoded_point(false);
         let sec1_bytes = encoded_point.as_bytes();
 
         // Perform ECDH on hardware via decrypt_data
-        let slot = SlotId::Retired(self.config.slot);
-        let result = piv::decrypt_data(yubikey, sec1_bytes, AlgorithmId::EccP256, slot)
+        let piv_slot = SlotId::Retired(slot);
+        let result = piv::decrypt_data(yubikey, sec1_bytes, AlgorithmId::EccP256, piv_slot)
             .map_err(|e| match e {
                 yubikey::Error::AuthenticationError => PivError::EcdhFailed,
                 other => PivError::YubiKey(other),
@@ -646,5 +726,21 @@ mod tests {
         // 20 hex chars = 10 bytes — not a valid length
         let result = PivManager::parse_mgm_key("0102030405060708090a", &version);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_clamp_touch_timeout_bounds() {
+        // Zero passes through unchanged (means disabled)
+        assert_eq!(clamp_touch_timeout(0), 0);
+        // Below minimum is clamped to 5
+        assert_eq!(clamp_touch_timeout(1), MIN_TOUCH_TIMEOUT);
+        assert_eq!(clamp_touch_timeout(4), MIN_TOUCH_TIMEOUT);
+        // Within range is unchanged
+        assert_eq!(clamp_touch_timeout(5), 5);
+        assert_eq!(clamp_touch_timeout(15), 15);
+        assert_eq!(clamp_touch_timeout(120), 120);
+        // Above maximum is clamped to 120
+        assert_eq!(clamp_touch_timeout(121), MAX_TOUCH_TIMEOUT);
+        assert_eq!(clamp_touch_timeout(999), MAX_TOUCH_TIMEOUT);
     }
 }

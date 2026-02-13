@@ -735,7 +735,7 @@ Implement the `unlock-keyring` subcommand as a shortcut.
 - Unit test: `test_unlock_keyring_no_action_errors` — vault with no unlock-keyring actions, expect error
 - Manual test: with GNOME session, verify end-to-end keyring unlock
 
-## [~] Phase 7: PIV CLI Commands & Polish
+## [x] Phase 7: PIV CLI Commands & Polish
 
 After this phase, the tool is feature-complete. Users can inspect PIV status, test decryption, change PINs/management keys, and benefit from touch notifications, touch timeout, memory protection, and automatic device selection.
 
@@ -840,7 +840,7 @@ Implement desktop notifications for touch prompts.
 - Unit test: `test_notifier_graceful_degradation` — when D-Bus is unavailable (e.g., in container without session bus), `Notifier::new()` returns error, which is logged and ignored
 - Manual test: in a GNOME session, verify notification appears and dismisses after touch
 
-### [ ] Task 7.6: Touch timeout implementation
+### [x] Task 7.6: Touch timeout implementation
 
 Implement application-level timeout for ECDH operations when touch is required.
 
