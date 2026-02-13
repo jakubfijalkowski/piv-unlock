@@ -43,7 +43,7 @@ Create the shared test harness for integration tests that require a real YubiKey
 - `cargo test` compiles (harness modules are conditionally compiled, no errors)
 - `cargo test --features integration` — `open_test_yubikey()` succeeds with a connected factory-default YubiKey (write a trivial integration test that calls it)
 
-### [ ] Task 2.3: PivManager — device discovery (list_connected, open)
+### [x] Task 2.3: PivManager — device discovery (list_connected, open)
 
 Implement YubiKey enumeration and opening by serial.
 
