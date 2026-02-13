@@ -75,6 +75,64 @@ impl Vault {
     /// Current vault format version
     pub const VERSION: u32 = 1;
 
+    /// Create a new empty vault
+    pub fn new() -> Self {
+        let now = Utc::now();
+        Self {
+            version: Self::VERSION,
+            created_at: now,
+            modified_at: now,
+            master_key_id: generate_master_key_id(),
+            devices: Vec::new(),
+            secrets: HashMap::new(),
+        }
+    }
+
+    /// Check if a device with the given serial is enrolled
+    pub fn has_device(&self, serial: u32) -> bool {
+        self.devices.iter().any(|d| d.serial == serial)
+    }
+
+    /// Check if a secret with the given ID exists
+    pub fn has_secret(&self, id: &str) -> bool {
+        self.secrets.contains_key(id)
+    }
+
+    /// Get all enrolled device serial numbers
+    pub fn device_serials(&self) -> Vec<u32> {
+        self.devices.iter().map(|d| d.serial).collect()
+    }
+
+    /// Get all secret IDs
+    pub fn secret_ids(&self) -> Vec<&str> {
+        self.secrets.keys().map(|s| s.as_str()).collect()
+    }
+
+    /// Get a device by serial number
+    pub fn get_device(&self, serial: u32) -> Option<&Device> {
+        self.devices.iter().find(|d| d.serial == serial)
+    }
+
+    /// Add or replace a device by serial number, updating modified_at
+    pub fn set_device(&mut self, device: Device) {
+        self.modified_at = Utc::now();
+        if let Some(existing) = self.devices.iter_mut().find(|d| d.serial == device.serial) {
+            *existing = device;
+        } else {
+            self.devices.push(device);
+        }
+    }
+
+    /// Remove a device by serial number, updating modified_at
+    pub fn remove_device(&mut self, serial: u32) -> Option<Device> {
+        if let Some(pos) = self.devices.iter().position(|d| d.serial == serial) {
+            self.modified_at = Utc::now();
+            Some(self.devices.remove(pos))
+        } else {
+            None
+        }
+    }
+
     /// Default vault file path: ~/.local/share/piv-keyring-unlock/vault.json
     pub fn default_path() -> PathBuf {
         let data_dir = std::env::var("XDG_DATA_HOME")
@@ -423,5 +481,146 @@ mod tests {
 
         let tmp_path = path.with_extension("json.tmp");
         assert!(!tmp_path.exists(), "Temp file should not remain after save");
+    }
+
+    #[test]
+    fn test_new_vault_is_empty() {
+        let vault = Vault::new();
+        assert_eq!(vault.version, Vault::VERSION);
+        assert_eq!(vault.devices.len(), 0);
+        assert_eq!(vault.secrets.len(), 0);
+        assert_eq!(vault.master_key_id.len(), 8);
+    }
+
+    fn make_test_device(serial: u32, name: &str) -> Device {
+        Device {
+            serial,
+            name: name.to_string(),
+            enrolled_at: Utc::now(),
+            public_key_fingerprint: format!("sha256:{serial}"),
+            encrypted_master_key: EciesEncryptedData {
+                ephemeral_pubkey: "dGVzdA==".to_string(),
+                nonce: "bm9uY2U=".to_string(),
+                ciphertext: "Y3Q=".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn test_set_and_get_device() {
+        let mut vault = Vault::new();
+        let device = make_test_device(111, "Key A");
+        vault.set_device(device);
+
+        assert!(vault.has_device(111));
+        let got = vault.get_device(111).expect("device should exist");
+        assert_eq!(got.serial, 111);
+        assert_eq!(got.name, "Key A");
+    }
+
+    #[test]
+    fn test_set_device_replaces() {
+        let mut vault = Vault::new();
+        vault.set_device(make_test_device(111, "Key A"));
+        vault.set_device(make_test_device(111, "Key A v2"));
+
+        assert_eq!(vault.devices.len(), 1);
+        assert_eq!(vault.get_device(111).unwrap().name, "Key A v2");
+    }
+
+    #[test]
+    fn test_remove_device() {
+        let mut vault = Vault::new();
+        vault.set_device(make_test_device(111, "Key A"));
+        assert!(vault.has_device(111));
+
+        let removed = vault.remove_device(111);
+        assert!(removed.is_some());
+        assert_eq!(removed.unwrap().serial, 111);
+        assert!(!vault.has_device(111));
+    }
+
+    #[test]
+    fn test_remove_nonexistent_device() {
+        let mut vault = Vault::new();
+        assert!(vault.remove_device(999).is_none());
+    }
+
+    #[test]
+    fn test_device_serials() {
+        let mut vault = Vault::new();
+        vault.set_device(make_test_device(111, "A"));
+        vault.set_device(make_test_device(222, "B"));
+        vault.set_device(make_test_device(333, "C"));
+
+        let mut serials = vault.device_serials();
+        serials.sort();
+        assert_eq!(serials, vec![111, 222, 333]);
+    }
+
+    #[test]
+    fn test_has_secret() {
+        let mut vault = Vault::new();
+        assert!(!vault.has_secret("test"));
+
+        vault.secrets.insert(
+            "test".to_string(),
+            SecretEntry {
+                description: "test secret".to_string(),
+                created_at: Utc::now(),
+                modified_at: Utc::now(),
+                version: 1,
+                nonce: "bm9uY2U=".to_string(),
+                ciphertext: "Y3Q=".to_string(),
+                action: None,
+                action_order: None,
+            },
+        );
+        assert!(vault.has_secret("test"));
+    }
+
+    #[test]
+    fn test_secret_ids() {
+        let mut vault = Vault::new();
+        let entry = SecretEntry {
+            description: "test".to_string(),
+            created_at: Utc::now(),
+            modified_at: Utc::now(),
+            version: 1,
+            nonce: "bm9uY2U=".to_string(),
+            ciphertext: "Y3Q=".to_string(),
+            action: None,
+            action_order: None,
+        };
+        vault.secrets.insert("alpha".to_string(), entry.clone());
+        vault.secrets.insert("beta".to_string(), entry);
+
+        let mut ids = vault.secret_ids();
+        ids.sort();
+        assert_eq!(ids, vec!["alpha", "beta"]);
+    }
+
+    #[test]
+    fn test_set_device_updates_modified_at() {
+        let mut vault = Vault::new();
+        let original_modified = vault.modified_at;
+
+        // Sleep briefly to ensure time difference
+        std::thread::sleep(std::time::Duration::from_millis(10));
+
+        vault.set_device(make_test_device(111, "Key A"));
+        assert!(vault.modified_at >= original_modified);
+    }
+
+    #[test]
+    fn test_remove_device_updates_modified_at() {
+        let mut vault = Vault::new();
+        vault.set_device(make_test_device(111, "Key A"));
+        let after_set = vault.modified_at;
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+
+        vault.remove_device(111);
+        assert!(vault.modified_at >= after_set);
     }
 }

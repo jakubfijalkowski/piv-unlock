@@ -363,7 +363,7 @@ Implement vault persistence with atomic write-fsync-rename and correct file perm
 - Unit test: `test_file_permissions` — after save, verify vault.json has mode 0600
 - Unit test: `test_atomic_write_leaves_no_tmp` — after successful save, no `.tmp` file remains
 
-### [ ] Task 4.3: Vault helper methods
+### [x] Task 4.3: Vault helper methods
 
 Implement convenience methods for vault manipulation.
 
