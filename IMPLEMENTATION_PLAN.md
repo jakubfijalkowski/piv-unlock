@@ -244,7 +244,7 @@ Implement the ECIES encryption function that encrypts data to a recipient's publ
 - Unit test: `test_ecies_encrypt_produces_valid_structure` — encrypted data has non-empty fields, ephemeral_pubkey decodes to 65 bytes, nonce decodes to 12 bytes
 - Unit test: `test_ecies_encrypt_different_each_time` — encrypt same plaintext twice, ephemeral_pubkey differs (fresh ephemeral key each time)
 
-### [ ] Task 3.5: ECIES decryption (decrypt_with_shared_secret, parse_ephemeral_pubkey)
+### [x] Task 3.5: ECIES decryption (decrypt_with_shared_secret, parse_ephemeral_pubkey)
 
 Implement ECIES decryption using a pre-computed shared secret (from YubiKey or software).
 

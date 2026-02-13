@@ -1,12 +1,14 @@
 use super::error::CryptoError;
 use super::kdf;
-use super::types::EciesEncryptedData;
-use super::util::{base64_encode};
+use super::types::{EciesEncryptedData, MasterKey};
+use super::util::{base64_decode, base64_encode};
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use elliptic_curve::sec1::ToEncodedPoint;
+use p256::ecdh::SharedSecret;
 use p256::PublicKey;
 use rand::rand_core::{OsRng, TryRngCore};
+use zeroize::Zeroizing;
 
 /// Encrypt data to a recipient's public key using ECIES.
 ///
@@ -56,10 +58,59 @@ pub fn encrypt_for_pubkey(
     })
 }
 
+/// Parse the ephemeral public key from ECIES encrypted data.
+///
+/// This is needed to pass the ephemeral public key to the YubiKey
+/// for ECDH computation.
+pub fn parse_ephemeral_pubkey(encrypted: &EciesEncryptedData) -> Result<PublicKey, CryptoError> {
+    let bytes = base64_decode(&encrypted.ephemeral_pubkey)?;
+    PublicKey::from_sec1_bytes(&bytes)
+        .map_err(|e| CryptoError::InvalidPublicKey(e.to_string()))
+}
+
+/// Decrypt ECIES-encrypted data using a pre-computed shared secret.
+///
+/// The shared secret is typically computed by a YubiKey performing ECDH
+/// with the ephemeral public key from the encrypted data.
+pub fn decrypt_with_shared_secret(
+    encrypted: &EciesEncryptedData,
+    shared_secret: &SharedSecret,
+) -> Result<MasterKey, CryptoError> {
+    // 1. Derive AES key via HKDF
+    let aes_key = kdf::derive_aes_key(shared_secret.raw_secret_bytes().as_slice())?;
+
+    // 2. Base64-decode nonce and ciphertext
+    let nonce_bytes = base64_decode(&encrypted.nonce)?;
+    if nonce_bytes.len() != 12 {
+        return Err(CryptoError::InvalidNonceLength(nonce_bytes.len()));
+    }
+    let nonce = Nonce::from_slice(&nonce_bytes);
+
+    let ciphertext = base64_decode(&encrypted.ciphertext)?;
+    if ciphertext.len() < 16 {
+        return Err(CryptoError::InvalidCiphertext);
+    }
+
+    // 3. Decrypt with AES-256-GCM
+    let cipher =
+        Aes256Gcm::new_from_slice(&aes_key[..]).map_err(|_| CryptoError::DecryptionFailed)?;
+    let plaintext = cipher
+        .decrypt(nonce, ciphertext.as_ref())
+        .map_err(|_| CryptoError::DecryptionFailed)?;
+
+    // 4. Verify output is 32 bytes (master key size)
+    if plaintext.len() != 32 {
+        return Err(CryptoError::DecryptionFailed);
+    }
+
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(&plaintext);
+    Ok(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::util::base64_decode;
 
     #[test]
     fn test_ecies_encrypt_produces_valid_structure() {
@@ -96,5 +147,121 @@ mod tests {
         assert_ne!(enc1.ephemeral_pubkey, enc2.ephemeral_pubkey);
         // Nonces should also differ
         assert_ne!(enc1.nonce, enc2.nonce);
+    }
+
+    #[test]
+    fn test_ecies_roundtrip() {
+        use super::super::util::generate_master_key;
+
+        // Generate recipient key pair (simulating YubiKey)
+        let recipient_sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen failed");
+        let recipient_pk = recipient_sk.public_key();
+
+        // Original master key
+        let master_key = generate_master_key();
+
+        // Encrypt to recipient
+        let encrypted = encrypt_for_pubkey(&master_key[..], &recipient_pk).expect("encrypt failed");
+
+        // Parse ephemeral public key
+        let ephemeral_pk = parse_ephemeral_pubkey(&encrypted).expect("parse pk failed");
+
+        // Simulate YubiKey ECDH (normally done in hardware)
+        let shared_secret = p256::ecdh::diffie_hellman(
+            recipient_sk.to_nonzero_scalar(),
+            ephemeral_pk.as_affine(),
+        );
+
+        // Decrypt
+        let decrypted =
+            decrypt_with_shared_secret(&encrypted, &shared_secret).expect("decrypt failed");
+
+        assert_eq!(&master_key[..], &decrypted[..]);
+    }
+
+    #[test]
+    fn test_parse_ephemeral_pubkey() {
+        let sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen failed");
+        let pk = sk.public_key();
+
+        let encrypted = encrypt_for_pubkey(b"test data for 32 byte key test!!", &pk)
+            .expect("encrypt failed");
+
+        let parsed_pk = parse_ephemeral_pubkey(&encrypted).expect("parse failed");
+        // Should be a valid P-256 point (different from recipient key)
+        let encoded = parsed_pk.to_encoded_point(false);
+        assert_eq!(encoded.as_bytes().len(), 65);
+        assert_eq!(encoded.as_bytes()[0], 0x04);
+    }
+
+    #[test]
+    fn test_decrypt_wrong_shared_secret() {
+        use super::super::util::generate_master_key;
+
+        let recipient_sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen failed");
+        let recipient_pk = recipient_sk.public_key();
+
+        let master_key = generate_master_key();
+        let encrypted = encrypt_for_pubkey(&master_key[..], &recipient_pk).expect("encrypt failed");
+
+        // Use a different key for ECDH (wrong shared secret)
+        let wrong_sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen failed");
+        let ephemeral_pk = parse_ephemeral_pubkey(&encrypted).expect("parse pk failed");
+        let wrong_shared = p256::ecdh::diffie_hellman(
+            wrong_sk.to_nonzero_scalar(),
+            ephemeral_pk.as_affine(),
+        );
+
+        let result = decrypt_with_shared_secret(&encrypted, &wrong_shared);
+        assert!(
+            matches!(result, Err(CryptoError::DecryptionFailed)),
+            "Expected DecryptionFailed, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_decrypt_corrupted_ciphertext() {
+        use super::super::util::generate_master_key;
+
+        let recipient_sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen failed");
+        let recipient_pk = recipient_sk.public_key();
+
+        let master_key = generate_master_key();
+        let mut encrypted =
+            encrypt_for_pubkey(&master_key[..], &recipient_pk).expect("encrypt failed");
+
+        // Corrupt ciphertext by modifying a byte
+        let mut ct_bytes = base64_decode(&encrypted.ciphertext).expect("decode");
+        ct_bytes[0] ^= 0xff;
+        encrypted.ciphertext = base64_encode(&ct_bytes);
+
+        let ephemeral_pk = parse_ephemeral_pubkey(&encrypted).expect("parse pk");
+        let shared_secret = p256::ecdh::diffie_hellman(
+            recipient_sk.to_nonzero_scalar(),
+            ephemeral_pk.as_affine(),
+        );
+
+        let result = decrypt_with_shared_secret(&encrypted, &shared_secret);
+        assert!(matches!(result, Err(CryptoError::DecryptionFailed)));
+    }
+
+    #[test]
+    fn test_decrypt_invalid_nonce_length() {
+        let encrypted = EciesEncryptedData {
+            ephemeral_pubkey: base64_encode(&[0x04; 65]),
+            nonce: base64_encode(&[0u8; 8]), // Wrong: 8 bytes instead of 12
+            ciphertext: base64_encode(&[0u8; 48]),
+        };
+
+        // Create a dummy shared secret
+        let sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen");
+        let pk = sk.public_key();
+        let shared = p256::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
+
+        let result = decrypt_with_shared_secret(&encrypted, &shared);
+        assert!(
+            matches!(result, Err(CryptoError::InvalidNonceLength(8))),
+            "Expected InvalidNonceLength(8), got: {result:?}"
+        );
     }
 }
