@@ -372,7 +372,7 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(all(test, feature = "integration"))]
-mod tests {
+mod integration_tests {
     use super::*;
     use crate::piv::test_harness;
 
@@ -441,8 +441,12 @@ mod tests {
         let manager = PivManager::with_config(config);
         let mut yk = test_harness::open_test_yubikey();
 
-        // Create a wrong management key (all zeros)
-        let wrong_bytes = [0u8; 24];
+        // Create a wrong management key (non-default, with distinct 8-byte sub-keys to avoid weak-key rejection)
+        let wrong_bytes: [u8; 24] = [
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+            0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+            0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+        ];
         let wrong_mgm = MgmKey::from_bytes(wrong_bytes, Some(yubikey::MgmAlgorithmId::ThreeDes))
             .expect("Failed to create wrong mgm key");
 
@@ -469,7 +473,7 @@ mod tests {
     #[test]
     fn test_ecdh_with_yubikey() {
         use p256::ecdh::EphemeralSecret;
-        use rand_core::OsRng;
+        use rand::rngs::OsRng;
 
         // Generate device key in R20
         let (mut yk, device_pubkey) = test_harness::generate_test_key();
@@ -500,7 +504,7 @@ mod tests {
     #[test]
     fn test_ecdh_without_pin() {
         use p256::ecdh::EphemeralSecret;
-        use rand_core::OsRng;
+        use rand::rngs::OsRng;
         use yubikey::PinPolicy;
 
         // Generate key with PinPolicy::Never
@@ -533,7 +537,7 @@ mod tests {
     #[test]
     fn test_wrong_pin_returns_error() {
         use p256::ecdh::EphemeralSecret;
-        use rand_core::OsRng;
+        use rand::rngs::OsRng;
 
         let (mut yk, _) = test_harness::generate_test_key();
         let config = test_harness::test_piv_config();
@@ -562,7 +566,7 @@ mod tests {
     #[test]
     fn test_change_pin_and_restore() {
         use p256::ecdh::EphemeralSecret;
-        use rand_core::OsRng;
+        use rand::rngs::OsRng;
 
         // Generate key with PinPolicy::Once so ECDH requires PIN
         let (mut yk, device_pubkey) = test_harness::generate_test_key();
