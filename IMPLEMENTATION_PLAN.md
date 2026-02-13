@@ -799,7 +799,7 @@ Implement `piv change-pin` and `piv change-mgm-key` subcommands.
 - Manual test: run `piv change-mgm-key` with pinentry, verify management key changes
 - Note: programmatic tests for the underlying operations are in Phase 2
 
-### [ ] Task 7.4: Device selection strategy (try-all)
+### [x] Task 7.4: Device selection strategy (try-all)
 
 Implement the try-all device selection for unlock operations.
 

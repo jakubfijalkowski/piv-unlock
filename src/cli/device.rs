@@ -9,49 +9,107 @@ use crate::vault::{Device, Vault};
 
 /// Decrypt the master key using any connected enrolled device.
 ///
-/// Finds a connected YubiKey whose serial matches an enrolled device,
-/// performs ECDH to recover the shared secret, then decrypts the master key.
+/// Tries all connected YubiKeys that match enrolled devices (in vault
+/// enrollment order). For each, verifies the public key fingerprint matches,
+/// then attempts ECDH and master key decryption. On failure, logs a warning
+/// and continues to the next device. Returns the first successful result
+/// or a combined error with per-device failure reasons.
 pub fn decrypt_master_key(
     vault: &Vault,
     piv: &PivManager,
     pin: Option<&[u8]>,
 ) -> Result<MasterKey> {
-    // List connected devices
     let connected = piv
         .list_connected()
         .context("Failed to list connected YubiKeys")?;
 
-    // Find a connected device that's enrolled in the vault
-    for yk_info in &connected {
-        let serial_u32 = u32::from(yk_info.serial);
-        if let Some(enrolled_device) = vault.get_device(serial_u32) {
-            // Found an enrolled device — decrypt master key
-            let ephemeral_pk =
-                crypto::parse_ephemeral_pubkey(&enrolled_device.encrypted_master_key)
-                    .context("Failed to parse ephemeral public key from vault")?;
-
-            let mut yubikey = piv
-                .open(yk_info.serial)
-                .context("Failed to open YubiKey")?;
-
-            let shared_secret = piv
-                .ecdh(&mut yubikey, pin, &ephemeral_pk)
-                .context("ECDH failed — wrong PIN or device error")?;
-
-            let master_key =
-                crypto::decrypt_with_shared_secret(
-                    &enrolled_device.encrypted_master_key,
-                    &shared_secret,
-                )
-                .context("Failed to decrypt master key")?;
-
-            return Ok(master_key);
+    // Build list of enrolled connected devices (in vault enrollment order)
+    let mut candidates: Vec<_> = Vec::new();
+    for enrolled_device in &vault.devices {
+        for yk_info in &connected {
+            if u32::from(yk_info.serial) == enrolled_device.serial {
+                candidates.push((yk_info, enrolled_device));
+            }
         }
     }
 
+    if candidates.is_empty() {
+        bail!(
+            "No connected YubiKey matches an enrolled device. \
+             Please insert an enrolled YubiKey and try again."
+        );
+    }
+
+    let mut failures: Vec<String> = Vec::new();
+
+    for (yk_info, enrolled_device) in &candidates {
+        let serial_u32 = u32::from(yk_info.serial);
+        log::info!("Trying device '{}' (serial {})", enrolled_device.name, serial_u32);
+
+        // Check fingerprint match if device has a key in slot
+        if let Some(ref pk) = yk_info.public_key {
+            let connected_fp = crypto::fingerprint(pk);
+            if connected_fp != enrolled_device.public_key_fingerprint {
+                let msg = format!(
+                    "serial {}: fingerprint mismatch (slot key changed since enrollment)",
+                    serial_u32
+                );
+                log::warn!("{}", msg);
+                failures.push(msg);
+                continue;
+            }
+        }
+
+        // Attempt ECDH and decryption
+        let ephemeral_pk = match crypto::parse_ephemeral_pubkey(&enrolled_device.encrypted_master_key) {
+            Ok(pk) => pk,
+            Err(e) => {
+                let msg = format!("serial {}: failed to parse ephemeral key: {}", serial_u32, e);
+                log::warn!("{}", msg);
+                failures.push(msg);
+                continue;
+            }
+        };
+
+        let mut yubikey = match piv.open(yk_info.serial) {
+            Ok(yk) => yk,
+            Err(e) => {
+                let msg = format!("serial {}: failed to open device: {}", serial_u32, e);
+                log::warn!("{}", msg);
+                failures.push(msg);
+                continue;
+            }
+        };
+
+        let shared_secret = match piv.ecdh(&mut yubikey, pin, &ephemeral_pk) {
+            Ok(ss) => ss,
+            Err(e) => {
+                let msg = format!("serial {}: ECDH failed: {}", serial_u32, e);
+                log::warn!("{}", msg);
+                failures.push(msg);
+                continue;
+            }
+        };
+
+        match crypto::decrypt_with_shared_secret(&enrolled_device.encrypted_master_key, &shared_secret) {
+            Ok(master_key) => {
+                log::info!("Successfully decrypted master key with device serial {}", serial_u32);
+                return Ok(master_key);
+            }
+            Err(e) => {
+                let msg = format!("serial {}: master key decryption failed: {}", serial_u32, e);
+                log::warn!("{}", msg);
+                failures.push(msg);
+            }
+        }
+    }
+
+    // All enrolled connected devices failed
+    let details = failures.join("; ");
     bail!(
-        "No connected YubiKey matches an enrolled device. \
-         Please insert an enrolled YubiKey and try again."
+        "Failed to decrypt master key with any enrolled device. Tried {} device(s): {}",
+        candidates.len(),
+        details
     );
 }
 
