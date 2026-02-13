@@ -100,7 +100,8 @@ fn run(cli: Cli) -> Result<()> {
             bail!("unlock-keyring command not yet implemented");
         }
         Commands::RotateMasterKey => {
-            bail!("rotate-master-key command not yet implemented");
+            let piv_mgr = piv::PivManager::new();
+            cli::rotate::run(&vault_path, &piv_mgr, None)
         }
     }
 }

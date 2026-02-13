@@ -493,7 +493,7 @@ Implement `device list` and `device remove` subcommands.
 - Unit test: `test_device_remove_nonexistent` — attempt to remove non-enrolled serial, expect error
 - Unit test: `test_device_remove_last_device_warning` — create vault with 1 device, attempt removal, verify warning about irrecoverable vault is produced
 
-## [ ] Phase 5: Secret Management
+## [x] Phase 5: Secret Management
 
 After this phase, the user can store and retrieve secrets encrypted with their YubiKey, and rotate the master key. The vault is now a fully functional encrypted secret store.
 
@@ -555,7 +555,7 @@ Implement `secret list` and `secret remove <id>`.
 - Unit test: `test_secret_remove_updates_vault` — add secret, remove it, verify vault no longer contains it
 - Unit test: `test_secret_remove_nonexistent` — remove non-existent, expect error
 
-### [ ] Task 5.4: Master key rotation command
+### [x] Task 5.4: Master key rotation command
 
 Implement `rotate-master-key` that re-encrypts everything with a new master key.
 

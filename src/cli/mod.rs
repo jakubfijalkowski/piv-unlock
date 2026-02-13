@@ -1,5 +1,6 @@
 pub mod device;
 pub mod init;
+pub mod rotate;
 pub mod secret;
 
 use clap::{Parser, Subcommand, ValueEnum};
