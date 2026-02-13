@@ -1,8 +1,10 @@
+use super::error::VaultError;
 use crate::crypto::types::EciesEncryptedData;
 use chrono::{DateTime, Utc};
 use rand::rand_core::{OsRng, TryRngCore};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// Action to execute during unlock for a secret
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -72,6 +74,81 @@ pub struct Vault {
 impl Vault {
     /// Current vault format version
     pub const VERSION: u32 = 1;
+
+    /// Default vault file path: ~/.local/share/piv-keyring-unlock/vault.json
+    pub fn default_path() -> PathBuf {
+        let data_dir = std::env::var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                let home = std::env::var("HOME").expect("HOME not set");
+                PathBuf::from(home).join(".local/share")
+            });
+        data_dir.join("piv-keyring-unlock").join("vault.json")
+    }
+
+    /// Load vault from default path
+    pub fn load() -> Result<Self, VaultError> {
+        Self::load_from(&Self::default_path())
+    }
+
+    /// Load vault from a specific path
+    pub fn load_from(path: &Path) -> Result<Self, VaultError> {
+        let contents = std::fs::read_to_string(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                VaultError::NotFound(path.to_path_buf())
+            } else {
+                VaultError::Io(e)
+            }
+        })?;
+
+        let vault: Vault = serde_json::from_str(&contents)?;
+
+        if vault.version != Self::VERSION {
+            return Err(VaultError::UnsupportedVersion {
+                version: vault.version,
+                expected: Self::VERSION,
+            });
+        }
+
+        Ok(vault)
+    }
+
+    /// Save vault to default path
+    pub fn save(&self) -> Result<(), VaultError> {
+        self.save_to(&Self::default_path())
+    }
+
+    /// Save vault to a specific path with atomic write-fsync-rename
+    pub fn save_to(&self, path: &Path) -> Result<(), VaultError> {
+        use std::fs;
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        // Create parent directory with mode 0700 if needed
+        if let Some(parent) = path.parent() {
+            if !parent.exists() {
+                fs::create_dir_all(parent)?;
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+
+        // Serialize to pretty JSON
+        let json = serde_json::to_string_pretty(self)?;
+
+        // Write to temp file in the same directory
+        let tmp_path = path.with_extension("json.tmp");
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?; // fsync
+
+        // Atomic rename
+        fs::rename(&tmp_path, path)?;
+
+        // Set file permissions to 0600
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+
+        Ok(())
+    }
 }
 
 /// Generate a random master key ID (4 random bytes → 8 hex chars)
@@ -235,5 +312,116 @@ mod tests {
         assert_ne!(id1, id2);
         // Should be valid hex
         assert!(hex::decode(&id1).is_ok());
+    }
+
+    fn make_test_vault() -> Vault {
+        let now = Utc::now();
+        Vault {
+            version: Vault::VERSION,
+            created_at: now,
+            modified_at: now,
+            master_key_id: "a1b2c3d4".to_string(),
+            devices: vec![Device {
+                serial: 12345678,
+                name: "Test Key".to_string(),
+                enrolled_at: now,
+                public_key_fingerprint: "sha256:abc".to_string(),
+                encrypted_master_key: EciesEncryptedData {
+                    ephemeral_pubkey: "dGVzdA==".to_string(),
+                    nonce: "bm9uY2U=".to_string(),
+                    ciphertext: "Y3Q=".to_string(),
+                },
+            }],
+            secrets: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn test_save_load_roundtrip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+
+        let vault = make_test_vault();
+        vault.save_to(&path).expect("save");
+
+        let loaded = Vault::load_from(&path).expect("load");
+        assert_eq!(loaded.version, vault.version);
+        assert_eq!(loaded.master_key_id, vault.master_key_id);
+        assert_eq!(loaded.devices.len(), 1);
+        assert_eq!(loaded.devices[0].serial, 12345678);
+    }
+
+    #[test]
+    fn test_load_nonexistent() {
+        let result = Vault::load_from(Path::new("/tmp/nonexistent_vault_abc123.json"));
+        assert!(matches!(result, Err(VaultError::NotFound(_))));
+    }
+
+    #[test]
+    fn test_load_invalid_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+        std::fs::write(&path, "not json at all!!!").expect("write");
+
+        let result = Vault::load_from(&path);
+        assert!(matches!(result, Err(VaultError::Json(_))));
+    }
+
+    #[test]
+    fn test_load_wrong_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+
+        let mut vault = make_test_vault();
+        vault.version = 99;
+        let json = serde_json::to_string_pretty(&vault).expect("serialize");
+        std::fs::write(&path, json).expect("write");
+
+        let result = Vault::load_from(&path);
+        assert!(
+            matches!(result, Err(VaultError::UnsupportedVersion { version: 99, expected: 1 })),
+            "Expected UnsupportedVersion, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_directory_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault_dir = dir.path().join("nested");
+        let path = vault_dir.join("vault.json");
+
+        let vault = make_test_vault();
+        vault.save_to(&path).expect("save");
+
+        let meta = std::fs::metadata(&vault_dir).expect("metadata");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn test_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+
+        let vault = make_test_vault();
+        vault.save_to(&path).expect("save");
+
+        let meta = std::fs::metadata(&path).expect("metadata");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn test_atomic_write_leaves_no_tmp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+
+        let vault = make_test_vault();
+        vault.save_to(&path).expect("save");
+
+        let tmp_path = path.with_extension("json.tmp");
+        assert!(!tmp_path.exists(), "Temp file should not remain after save");
     }
 }

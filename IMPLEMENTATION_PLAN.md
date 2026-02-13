@@ -334,7 +334,7 @@ Implement the vault data model types and their JSON serialization.
 - Unit test: `test_device_serialize` — round-trip a Device struct through JSON
 - Unit test: `test_secret_entry_optional_fields` — SecretEntry with `action: None` omits the field in JSON; with `action: Some(...)` includes it
 
-### [ ] Task 4.2: Vault file I/O with atomic writes
+### [x] Task 4.2: Vault file I/O with atomic writes
 
 Implement vault persistence with atomic write-fsync-rename and correct file permissions.
 
