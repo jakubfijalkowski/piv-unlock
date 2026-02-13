@@ -13,11 +13,11 @@
 |---|----------|------|--------|
 | 1 | PIN Policy | PinPolicy::Never — ECDH without PIN | PASS |
 | 2 | PIN Policy | PinPolicy::Never — PIN not prompted | PASS |
-| 3 | PIN Policy | PinPolicy::Once — ECDH requires PIN | |
-| 4 | PIN Policy | PinPolicy::Once — wrong PIN rejected | |
-| 5 | PIN Policy | PinPolicy::Once — retry counter decrements | |
-| 6 | PIN Policy | PinPolicy::Once — correct PIN resets counter | |
-| 7 | PIN Policy | PinPolicy::Always — PIN required every time | |
+| 3 | PIN Policy | PinPolicy::Once — ECDH requires PIN | PASS |
+| 4 | PIN Policy | PinPolicy::Once — wrong PIN rejected | PASS |
+| 5 | PIN Policy | PinPolicy::Once — retry counter decrements | PASS |
+| 6 | PIN Policy | PinPolicy::Once — correct PIN resets counter | PASS |
+| 7 | PIN Policy | PinPolicy::Always — PIN required every time | PASS |
 | 8 | Crypto | Ciphertext tampering detected | |
 | 9 | Crypto | Nonce tampering detected | |
 | 10 | Crypto | Ephemeral pubkey tampering detected | |
@@ -58,10 +58,48 @@
 
 ### Test 2: No PIN prompt in Never mode — PASS
 
-Stderr output contains no "YubiKey PIN:" prompt. The `collect_pin_if_needed` function correctly detects PinPolicy::Never and skips PIN collection.
+Stderr output contains no "YubiKey PIN:" prompt. `collect_pin_if_needed` detects PinPolicy::Never and skips PIN collection.
 
 ### Test 2b: Secret add/get without PIN — PASS
 
 Full secret lifecycle (add, get) works with no PIN input required.
+
+---
+
+## Phase 2: PinPolicy::Once (default)
+
+### Setup
+
+- Reset PIV, initialized with default policy
+- Verified slot shows `PIN policy: Once`
+
+### Test 3: ECDH requires PIN — PASS
+
+Without stdin: exits with "No PIN provided." With correct PIN (123456): succeeds.
+
+### Test 4: Wrong PIN rejected — PASS
+
+PIN "000000" rejected with "Wrong PIN (2 attempts remaining)".
+
+### Test 5: Retry counter decrements — PASS
+
+First wrong PIN: 2 remaining. Second wrong PIN: 1 remaining. Counter correctly decrements from 3.
+
+### Test 6: Correct PIN resets counter — PASS
+
+After reducing counter to 1, correct PIN succeeded. Next wrong PIN showed "2 attempts remaining", proving counter reset to 3.
+
+---
+
+## Phase 3: PinPolicy::Always
+
+### Setup
+
+- Reset PIV, initialized with `--pin-policy always`
+- Verified slot shows `PIN policy: Always`
+
+### Test 7: PIN required every time — PASS
+
+Without PIN: fails. With PIN: succeeds. Repeated with PIN: succeeds again. Each invocation correctly requires PIN.
 
 ---
