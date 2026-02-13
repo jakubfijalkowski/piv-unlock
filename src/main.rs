@@ -1,3 +1,4 @@
+mod pinentry;
 mod piv;
 
 fn main() {

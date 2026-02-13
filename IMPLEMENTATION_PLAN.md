@@ -4,7 +4,7 @@
 
 Podman-based dev environment per `specs/dev-environment.md`. Created `dev/Containerfile` (Arch Linux base with pcsclite, Rust, Claude Code), `dev/gitconfig` (credential store + HTTPS rewrite), `dev/compose.yaml` (userns keep-id, pcscd socket, workspace mount), and `justfile` (build-image, dev, shell, build, test, clean recipes). Built and verified the container image with all toolchain checks. Divergences documented in `DIVERGE.md`: shared Rust toolchain paths (`RUSTUP_HOME=/opt/rustup`, `CARGO_HOME=/opt/cargo`), `x-podman: in_pod: false` to avoid userns conflict, and `cargo-cache` named volume for writable cargo home.
 
-## [ ] Phase 2: PIV Management Module
+## [x] Phase 2: PIV Management Module
 
 Library-only phase implementing the `piv` module for YubiKey interaction and the `pinentry` module for secure credential collection. After this phase, integration tests can generate keys, perform ECDH, and change PINs/management keys on a real YubiKey.
 
@@ -135,7 +135,7 @@ Implement PIN and management key change operations, plus management key helper f
 - Unit test: `test_parse_mgm_key_lengths` — verify parse_mgm_key returns correct algorithm for 32/48/64 char hex strings (mock firmware version)
 - Unit test: `test_parse_mgm_key_invalid` — invalid hex returns error
 
-### [ ] Task 2.8: Pinentry module
+### [x] Task 2.8: Pinentry module
 
 Implement the `pinentry` module for secure PIN and secret collection via the assuan protocol.
 
