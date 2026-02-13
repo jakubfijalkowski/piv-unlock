@@ -1,5 +1,7 @@
 pub mod error;
 pub mod types;
+pub mod util;
 
 pub use error::CryptoError;
 pub use types::{EciesEncryptedData, EncryptedSecret, MasterKey, SecretValue};
+pub use util::{base64_decode, base64_encode, fingerprint, generate_master_key};

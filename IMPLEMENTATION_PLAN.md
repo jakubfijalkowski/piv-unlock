@@ -184,7 +184,7 @@ Set up the crypto module skeleton.
 - Unit test: `EciesEncryptedData` serializes/deserializes to expected JSON structure
 - Unit test: `EncryptedSecret` serializes/deserializes to expected JSON structure
 
-### [ ] Task 3.2: Utility functions (master key generation, fingerprint, base64)
+### [x] Task 3.2: Utility functions (master key generation, fingerprint, base64)
 
 Implement cryptographic utility functions.
 
