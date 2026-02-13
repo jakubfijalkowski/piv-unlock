@@ -41,8 +41,6 @@ The following packages are installed via `pacman -Syu --noconfirm`:
 |-------------|------------------------------------------------------------|
 | `pcsclite`  | Client library (`libpcsclite.so`) for PC/SC smartcard API  |
 | `git`       | Version control (already in base-devel, listed explicitly)  |
-| `nodejs`    | Runtime for Claude Code                                    |
-| `npm`       | Package manager for installing Claude Code                 |
 | `rustup`    | Rust toolchain installer                                   |
 | `openssh`   | SSH client (for general development use)                   |
 
@@ -50,23 +48,23 @@ Note: The container does NOT run `pcscd` — it accesses the host's pcscd daemon
 
 #### Rust Toolchain
 
-Installed via `rustup` during image build:
+Installed via `rustup` as the `dev` user (after user creation):
 
 ```dockerfile
 RUN rustup default stable
 ```
 
-The `stable` toolchain is used. The project's `Cargo.toml` specifies `edition = "2024"`, which requires Rust 1.85+. The Arch `rustup` package provides the latest stable release, which satisfies this.
+The `stable` toolchain is used. The project's `Cargo.toml` specifies `edition = "2024"`, which requires Rust 1.85+. The Arch `rustup` package provides the latest stable release, which satisfies this. Because the toolchain is installed as the `dev` user, it goes to the default locations (`~/.rustup` for toolchains, `~/.cargo/bin` for binaries) with no special `RUSTUP_HOME`/`CARGO_HOME` overrides needed.
 
 #### Claude Code
 
-Installed globally via npm:
+Installed via the native installer as the `dev` user (after user creation):
 
 ```dockerfile
-RUN npm install -g @anthropic-ai/claude-code
+RUN curl -fsSL https://claude.ai/install.sh | bash
 ```
 
-This requires Node.js 18+, satisfied by Arch's `nodejs` package which tracks the current release.
+The native installer downloads a self-contained binary and places it at `~/.local/bin/claude` (i.e., `/home/dev/.local/bin/claude`). This path is included in `PATH` via the earlier `ENV PATH` directive. The native installation does not require Node.js or npm. It automatically updates in the background to keep Claude Code on the latest version.
 
 #### Working Directory
 
@@ -93,7 +91,7 @@ This creates a proper user entry in `/etc/passwd` with a real home directory at 
 
 **Passwordless sudo**: Grants the `dev` user unrestricted `sudo` access without a password. This is safe because the container is the sandbox boundary — the user is already effectively root from a container-escape perspective, and passwordless sudo avoids friction when installing packages or debugging during development.
 
-**`USER dev` directive**: The Containerfile switches to the `dev` user before setting the final working directory. All subsequent `RUN` instructions (if any were added) and the default `CMD` execute as this user.
+**`USER dev` directive**: The Containerfile switches to the `dev` user before installing the Rust toolchain and Claude Code. All subsequent `RUN` instructions and the default `CMD` execute as this user.
 
 **`HOME` and `USER` environment variables**: Set explicitly in the Containerfile so that tools (git, cargo, claude) resolve the home directory correctly regardless of how the container is launched.
 
@@ -108,21 +106,9 @@ FROM archlinux:base-devel
 RUN pacman -Syu --noconfirm \
         pcsclite \
         git \
-        nodejs \
-        npm \
         rustup \
         openssh \
     && pacman -Scc --noconfirm
-
-# Rust toolchain (shared location so userns keep-id users can access it)
-ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
-RUN mkdir -p /opt/rustup /opt/cargo \
-    && rustup default stable \
-    && chmod -R a+rX /opt/rustup /opt/cargo
-ENV PATH="/opt/cargo/bin:${PATH}"
-
-# Claude Code
-RUN npm install -g @anthropic-ai/claude-code
 
 # Container user (UID/GID 1000 for userns keep-id compatibility)
 RUN groupadd --gid 1000 dev \
@@ -138,6 +124,13 @@ WORKDIR /home/dev
 
 ENV HOME=/home/dev
 ENV USER=dev
+ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
+
+# Rust toolchain
+RUN rustup default stable
+
+# Claude Code (native installer, installs to ~/.local/bin/claude)
+RUN curl -fsSL https://claude.ai/install.sh | bash
 
 WORKDIR /workspace
 CMD ["bash"]
@@ -245,7 +238,7 @@ volumes:
 
 **`GIT_CONFIG_GLOBAL=/workspace/dev/gitconfig`**: Since the entire repository is mounted at `/workspace`, the `dev/gitconfig` file is already available inside the container at `/workspace/dev/gitconfig`. No separate bind mount needed — it piggybacks on the workspace mount.
 
-**`CARGO_HOME=/workspace/.cargo`**: Overrides the default cargo home to a location backed by a named volume (`cargo-cache`). The Containerfile installs the Rust toolchain to `/opt/cargo` (read-only), but cargo needs a writable location for git checkouts, registry indexes, and compiled artifacts at runtime.
+**`CARGO_HOME=/workspace/.cargo`**: Overrides the default cargo home (`~/.cargo`) to a location backed by a named volume (`cargo-cache`). Without this override, cargo's registry index, downloaded crates, and git checkouts would live inside the container's ephemeral filesystem and be lost on every `--rm` container run. The named volume persists this data across runs. Note: the Rust toolchain binaries (`cargo`, `rustc`, etc.) are installed by `rustup` to `~/.cargo/bin` and baked into the image — `CARGO_HOME` only affects cargo's runtime data, not the toolchain binaries on `PATH`.
 
 **`${HOME}` and `${TERM}` interpolation**: podman-compose interpolates environment variables from the host environment. `$HOME` on the left side of volume mounts expands to the host user's home directory, while `/home/dev` on the right side is the fixed container path.
 
@@ -268,7 +261,7 @@ Note on `cargo-cache`: A named volume rather than a bind mount. This persists ac
 
 The container uses podman's default networking (slirp4netns or pasta). This provides:
 
-- Outbound internet access for `cargo fetch`, `npm install`, `git push`
+- Outbound internet access for `cargo fetch`, `git push`
 - DNS resolution via host's resolver
 - No inbound port exposure needed
 

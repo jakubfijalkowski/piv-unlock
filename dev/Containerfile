@@ -4,21 +4,9 @@ FROM archlinux:base-devel
 RUN pacman -Syu --noconfirm \
         pcsclite \
         git \
-        nodejs \
-        npm \
         rustup \
         openssh \
     && pacman -Scc --noconfirm
-
-# Rust toolchain (shared location so userns keep-id users can access it)
-ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
-RUN mkdir -p /opt/rustup /opt/cargo \
-    && rustup default stable \
-    && chmod -R a+rX /opt/rustup /opt/cargo
-ENV PATH="/opt/cargo/bin:${PATH}"
-
-# Claude Code
-RUN npm install -g @anthropic-ai/claude-code
 
 # Container user (UID/GID 1000 for userns keep-id compatibility)
 RUN groupadd --gid 1000 dev \
@@ -34,6 +22,13 @@ WORKDIR /home/dev
 
 ENV HOME=/home/dev
 ENV USER=dev
+ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
+
+# Rust toolchain
+RUN rustup default stable
+
+# Claude Code (native installer, installs to ~/.local/bin/claude)
+RUN curl -fsSL https://claude.ai/install.sh | bash
 
 WORKDIR /workspace
 CMD ["bash"]
