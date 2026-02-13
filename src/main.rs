@@ -58,11 +58,13 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Device { subcommand } => match subcommand {
             DeviceCommands::Add { name } => {
                 let piv_mgr = make_piv_manager(touch_timeout);
+                let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
+                let pin_ref = pin.as_ref().map(|s| s.as_bytes());
                 cli::device::run_add(
                     &vault_path,
                     name.as_deref(),
                     &piv_mgr,
-                    None,
+                    pin_ref,
                 )
             }
             DeviceCommands::List => cli::device::run_list(&vault_path),
@@ -74,16 +76,20 @@ fn run(cli: Cli) -> Result<()> {
             let piv_mgr = make_piv_manager(touch_timeout);
             match subcommand {
                 SecretCommands::Add { id, description } => {
+                    let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
+                    let pin_ref = pin.as_ref().map(|s| s.as_bytes());
                     cli::secret::run_add(
                         &vault_path,
                         &id,
                         description.as_deref(),
                         &piv_mgr,
-                        None,
+                        pin_ref,
                     )
                 }
                 SecretCommands::Get { id } => {
-                    cli::secret::run_get(&vault_path, &id, &piv_mgr, None)
+                    let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
+                    let pin_ref = pin.as_ref().map(|s| s.as_bytes());
+                    cli::secret::run_get(&vault_path, &id, &piv_mgr, pin_ref)
                 }
                 SecretCommands::List => cli::secret::run_list(&vault_path),
                 SecretCommands::Remove { id } => {
@@ -94,15 +100,19 @@ fn run(cli: Cli) -> Result<()> {
                     action_type,
                     args,
                     order,
-                } => cli::secret::run_set_action(
-                    &vault_path,
-                    &id,
-                    &action_type,
-                    &args,
-                    order,
-                    &piv_mgr,
-                    None,
-                ),
+                } => {
+                    let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
+                    let pin_ref = pin.as_ref().map(|s| s.as_bytes());
+                    cli::secret::run_set_action(
+                        &vault_path,
+                        &id,
+                        &action_type,
+                        &args,
+                        order,
+                        &piv_mgr,
+                        pin_ref,
+                    )
+                }
                 SecretCommands::Show { id } => {
                     cli::secret::run_show(&vault_path, &id)
                 }
@@ -120,7 +130,9 @@ fn run(cli: Cli) -> Result<()> {
                     cli::piv_cmds::run_status(vp, &piv_mgr)
                 }
                 PivCommands::Test => {
-                    cli::piv_cmds::run_test(&vault_path, &piv_mgr, None)
+                    let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
+                    let pin_ref = pin.as_ref().map(|s| s.as_bytes());
+                    cli::piv_cmds::run_test(&vault_path, &piv_mgr, pin_ref)
                 }
                 PivCommands::ChangePin => cli::piv_cmds::run_change_pin(&piv_mgr),
                 PivCommands::ChangeMgmKey => {
@@ -130,15 +142,25 @@ fn run(cli: Cli) -> Result<()> {
         }
         Commands::Unlock { dry_run } => {
             let piv_mgr = make_piv_manager(touch_timeout);
-            cli::unlock::run(&vault_path, dry_run, &piv_mgr, None)
+            if dry_run {
+                cli::unlock::run(&vault_path, true, &piv_mgr, None)
+            } else {
+                let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
+                let pin_ref = pin.as_ref().map(|s| s.as_bytes());
+                cli::unlock::run(&vault_path, false, &piv_mgr, pin_ref)
+            }
         }
         Commands::UnlockKeyring => {
             let piv_mgr = make_piv_manager(touch_timeout);
-            cli::unlock::run_unlock_keyring(&vault_path, &piv_mgr, None)
+            let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
+            let pin_ref = pin.as_ref().map(|s| s.as_bytes());
+            cli::unlock::run_unlock_keyring(&vault_path, &piv_mgr, pin_ref)
         }
         Commands::RotateMasterKey => {
             let piv_mgr = make_piv_manager(touch_timeout);
-            cli::rotate::run(&vault_path, &piv_mgr, None)
+            let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
+            let pin_ref = pin.as_ref().map(|s| s.as_bytes());
+            cli::rotate::run(&vault_path, &piv_mgr, pin_ref)
         }
     }
 }

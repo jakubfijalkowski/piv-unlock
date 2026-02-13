@@ -1,11 +1,74 @@
 use anyhow::{Context, Result, bail};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use zeroize::Zeroizing;
 
 use crate::crypto;
 use crate::crypto::types::MasterKey;
-use crate::piv::{PivManager, PivConfig};
+use crate::piv::{PinPolicy, PivManager};
 use crate::vault::{Device, Vault};
+
+/// Check if any enrolled connected device requires a PIN, and if so, collect it.
+///
+/// Checks the PIN policy of connected enrolled devices. If any requires a PIN
+/// (policy other than `Never`), collects it via pinentry with a stdin fallback.
+///
+/// Returns `None` if no PIN is needed.
+pub fn collect_pin_if_needed(
+    vault_path: &Path,
+    piv: &PivManager,
+) -> Result<Option<Zeroizing<String>>> {
+    let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+    let connected = piv
+        .list_connected()
+        .context("Failed to list connected YubiKeys")?;
+
+    // Check if any enrolled connected device requires PIN
+    let needs_pin = vault.devices.iter().any(|enrolled| {
+        connected.iter().any(|yk| {
+            u32::from(yk.serial) == enrolled.serial
+                && yk
+                    .slot_info
+                    .as_ref()
+                    .map_or(true, |si| !matches!(si.pin_policy, PinPolicy::Never))
+        })
+    });
+
+    if !needs_pin {
+        return Ok(None);
+    }
+
+    // Try pinentry first
+    match crate::pinentry::get_pin(&crate::pinentry::PinRequest {
+        title: "YubiKey PIN".to_string(),
+        description: "Enter the PIN for your YubiKey".to_string(),
+        prompt: "PIN:".to_string(),
+        error: None,
+    }) {
+        Ok(pin) => return Ok(Some(pin)),
+        Err(crate::pinentry::PinentryError::Cancelled) => {
+            bail!("PIN entry cancelled.");
+        }
+        Err(e) => {
+            log::debug!("Pinentry unavailable ({e}), falling back to stdin");
+        }
+    }
+
+    // Fallback: read from stdin
+    eprint!("YubiKey PIN: ");
+    io::stderr().flush()?;
+    let stdin = io::stdin();
+    let line = stdin
+        .lock()
+        .lines()
+        .next()
+        .unwrap_or(Ok(String::new()))?;
+    let trimmed = line.trim().to_string();
+    if trimmed.is_empty() {
+        bail!("No PIN provided.");
+    }
+    Ok(Some(Zeroizing::new(trimmed)))
+}
 
 /// Decrypt the master key using any connected enrolled device.
 ///
