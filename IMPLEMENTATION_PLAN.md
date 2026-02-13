@@ -497,7 +497,7 @@ Implement `device list` and `device remove` subcommands.
 
 After this phase, the user can store and retrieve secrets encrypted with their YubiKey, and rotate the master key. The vault is now a fully functional encrypted secret store.
 
-### [ ] Task 5.1: Secret add command
+### [x] Task 5.1: Secret add command
 
 Implement `secret add <id>` to store a new encrypted secret.
 
@@ -517,7 +517,7 @@ Implement `secret add <id>` to store a new encrypted secret.
 - Integration test: `test_secret_add_and_retrieve_with_real_yubikey` — create vault, add secret, verify vault contains the secret entry with correct metadata
 - Integration test: `test_secret_update_increments_version` — add secret with same ID twice, verify version is 2
 
-### [ ] Task 5.2: Secret get command
+### [x] Task 5.2: Secret get command
 
 Implement `secret get <id>` to decrypt and display a secret.
 
@@ -535,7 +535,7 @@ Implement `secret get <id>` to decrypt and display a secret.
 - Integration test: `test_secret_get_returns_correct_value` — add secret, then get it, verify decrypted value matches
 - Unit test: `test_secret_get_nonexistent` — attempt to get non-existent secret ID, expect error
 
-### [ ] Task 5.3: Secret list and remove commands
+### [x] Task 5.3: Secret list and remove commands
 
 Implement `secret list` and `secret remove <id>`.
 

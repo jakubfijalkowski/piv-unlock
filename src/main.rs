@@ -52,26 +52,33 @@ fn run(cli: Cli) -> Result<()> {
                 cli::device::run_remove(&vault_path, serial)
             }
         },
-        Commands::Secret { subcommand } => match subcommand {
-            SecretCommands::Add { .. } => {
-                bail!("secret add command not yet implemented");
+        Commands::Secret { subcommand } => {
+            let piv_mgr = piv::PivManager::new();
+            match subcommand {
+                SecretCommands::Add { id, description } => {
+                    cli::secret::run_add(
+                        &vault_path,
+                        &id,
+                        description.as_deref(),
+                        &piv_mgr,
+                        None,
+                    )
+                }
+                SecretCommands::Get { id } => {
+                    cli::secret::run_get(&vault_path, &id, &piv_mgr, None)
+                }
+                SecretCommands::List => cli::secret::run_list(&vault_path),
+                SecretCommands::Remove { id } => {
+                    cli::secret::run_remove(&vault_path, &id)
+                }
+                SecretCommands::SetAction { .. } => {
+                    bail!("secret set-action command not yet implemented");
+                }
+                SecretCommands::Show { .. } => {
+                    bail!("secret show command not yet implemented");
+                }
             }
-            SecretCommands::Get { .. } => {
-                bail!("secret get command not yet implemented");
-            }
-            SecretCommands::List => {
-                bail!("secret list command not yet implemented");
-            }
-            SecretCommands::Remove { .. } => {
-                bail!("secret remove command not yet implemented");
-            }
-            SecretCommands::SetAction { .. } => {
-                bail!("secret set-action command not yet implemented");
-            }
-            SecretCommands::Show { .. } => {
-                bail!("secret show command not yet implemented");
-            }
-        },
+        }
         Commands::Piv { subcommand } => match subcommand {
             PivCommands::Status => {
                 bail!("piv status command not yet implemented");
