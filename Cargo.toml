@@ -11,7 +11,7 @@ yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", branch = "main", 
 # elliptic-curve, crypto-bigint, etc. We pin to the exact versions from
 # the yubikey crate's own Cargo.lock to ensure compatibility.
 p256 = { version = "=0.14.0-pre.11", features = ["ecdh", "arithmetic"] }
-sha2 = "0.10"
+sha2 = "=0.11.0-rc.2"
 zeroize = { version = "1", features = ["zeroize_derive"] }
 thiserror = "2"
 elliptic-curve = { version = "=0.14.0-rc.14", features = ["sec1"] }

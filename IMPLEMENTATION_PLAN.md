@@ -207,7 +207,7 @@ Implement cryptographic utility functions.
 - Unit test: `test_base64_roundtrip` — encode then decode returns original data
 - Unit test: `test_base64_decode_invalid` — invalid base64 returns `CryptoError::Base64DecodeFailed`
 
-### [ ] Task 3.3: HKDF key derivation (internal)
+### [x] Task 3.3: HKDF key derivation (internal)
 
 Implement the internal KDF used by both ECIES and secret encryption.
 
