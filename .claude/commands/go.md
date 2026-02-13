@@ -1,20 +1,20 @@
 # Task
 
-Your task is to implement *A SINGLE TASK* from the @IMPLEMENTATION_PLAN.md following this procedure:
+Your task is to implement all the tasks from the @IMPLEMENTATION_PLAN.md following this procedure:
 
 * Analyze the existing source code in @src/ using Sonnet subagents
+* Select next unfinished task
 * Do the task
 * Test the results thoroughly
 * Mark as completed in the @IMPLEMENTATION_PLAN.md file
 * Commit changes
-
-Then stop and hand me back the control
+* Select next task
 
 # Guidelines
 
 THESE ARE VERY IMPORTANT RULES:
 
-* Only a single task at a time
+* Only a single task at a time, focus on doing incremental things
 * Test what you're doing even if the plan does not mention that
 * Test thoroughly, if something does not work, fix it
 * Course correct if needed
