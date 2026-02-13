@@ -19,9 +19,23 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let vault_path = cli
+        .vault_path
+        .unwrap_or_else(vault::Vault::default_path);
+
     match cli.command {
-        Commands::Init { .. } => {
-            bail!("init command not yet implemented");
+        Commands::Init {
+            ref pin_policy,
+            ref touch_policy,
+            ref mgm_algorithm,
+        } => {
+            cli::init::run(
+                &vault_path,
+                pin_policy,
+                touch_policy,
+                mgm_algorithm,
+                cli.touch_timeout,
+            )
         }
         Commands::Device { subcommand } => match subcommand {
             DeviceCommands::Add { .. } => {

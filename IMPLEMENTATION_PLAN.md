@@ -418,7 +418,7 @@ Set up the clap-based CLI structure with global options and logging.
 - Manual test: `piv-keyring-unlock device --help` shows device subcommands
 - Unit test: verify CLI parses `["init", "--pin-policy", "once"]` correctly
 
-### [ ] Task 4.5: Init command implementation
+### [x] Task 4.5: Init command implementation
 
 Implement the `init` subcommand that creates a new vault with the first YubiKey.
 
