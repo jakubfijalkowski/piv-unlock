@@ -25,7 +25,7 @@ Set up the module hierarchy and add PIV-related dependencies to `Cargo.toml`.
 - `cargo build` compiles without errors
 - Unit test: `PivConfig::default()` returns expected values (R1, Once, Never, 15s)
 
-### [ ] Task 2.2: Integration test harness and feature flag
+### [x] Task 2.2: Integration test harness and feature flag
 
 Create the shared test harness for integration tests that require a real YubiKey.
 

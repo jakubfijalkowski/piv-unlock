@@ -1,6 +1,11 @@
 pub mod error;
 pub mod types;
 
+#[cfg(all(test, feature = "integration"))]
+pub mod test_defaults;
+#[cfg(all(test, feature = "integration"))]
+pub mod test_harness;
+
 pub use error::PivError;
 pub use types::{PivConfig, SlotInfo, YubiKeyInfo};
 
