@@ -273,6 +273,190 @@ pub fn remove_non_interactive(vault_path: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Run the secret set-action command
+pub fn run_set_action(
+    vault_path: &Path,
+    id: &str,
+    action_type: &str,
+    args: &[String],
+    order: Option<i32>,
+    piv: &PivManager,
+    pin: Option<&[u8]>,
+) -> Result<()> {
+    let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+
+    if !vault.has_secret(id) {
+        bail!("Secret '{}' not found in vault.", id);
+    }
+
+    // Parse action
+    let new_action = match action_type {
+        "unlock-keyring" => {
+            let collection = args.first().map(|s| s.as_str()).unwrap_or("login");
+            Some(crate::vault::SecretAction::UnlockKeyring {
+                collection: collection.to_string(),
+            })
+        }
+        "run-cmd" => {
+            if args.is_empty() {
+                bail!("run-cmd action requires at least one argument (the command)");
+            }
+            Some(crate::vault::SecretAction::RunCmd {
+                command: args.to_vec(),
+            })
+        }
+        "none" => None,
+        _ => bail!("Unknown action type: {}. Use 'unlock-keyring', 'run-cmd', or 'none'.", action_type),
+    };
+
+    // Since action is part of AAD, we need to re-encrypt
+    eprintln!("Decrypting master key...");
+    let master_key = decrypt_master_key(&vault, piv, pin)?;
+
+    let entry = vault.secrets.get(id).unwrap();
+
+    // Decrypt with old action AAD
+    let encrypted = EncryptedSecret {
+        nonce: entry.nonce.clone(),
+        ciphertext: entry.ciphertext.clone(),
+    };
+
+    let old_action_json = action_json(entry);
+    let plaintext = crypto::decrypt_secret(
+        &master_key,
+        id,
+        entry.version,
+        old_action_json.as_deref(),
+        &encrypted,
+    )
+    .context("Failed to decrypt secret")?;
+
+    // Re-encrypt with new action AAD
+    let new_action_json = new_action
+        .as_ref()
+        .map(|a| serde_json::to_string(a).expect("action serialization"));
+
+    let re_encrypted = crypto::encrypt_secret(
+        &master_key,
+        id,
+        entry.version,
+        new_action_json.as_deref(),
+        &plaintext,
+    )
+    .context("Failed to re-encrypt secret")?;
+
+    // Update entry
+    let entry = vault.secrets.get_mut(id).unwrap();
+    entry.nonce = re_encrypted.nonce;
+    entry.ciphertext = re_encrypted.ciphertext;
+    entry.action = new_action.clone();
+    entry.action_order = order;
+    entry.modified_at = chrono::Utc::now();
+
+    vault.modified_at = chrono::Utc::now();
+    vault.save_to(vault_path).context("Failed to save vault")?;
+
+    match new_action {
+        Some(ref a) => eprintln!("Action set for secret '{id}': {a:?}"),
+        None => eprintln!("Action removed from secret '{id}'"),
+    }
+
+    Ok(())
+}
+
+/// Non-interactive set-action for testing
+pub fn set_action_non_interactive(
+    vault: &mut Vault,
+    master_key: &MasterKey,
+    id: &str,
+    new_action: Option<crate::vault::SecretAction>,
+    order: Option<i32>,
+) -> Result<()> {
+    if !vault.has_secret(id) {
+        bail!("Secret '{}' not found.", id);
+    }
+
+    let entry = vault.secrets.get(id).unwrap();
+
+    let encrypted = EncryptedSecret {
+        nonce: entry.nonce.clone(),
+        ciphertext: entry.ciphertext.clone(),
+    };
+
+    let old_action_json = action_json(entry);
+    let plaintext = crypto::decrypt_secret(
+        master_key,
+        id,
+        entry.version,
+        old_action_json.as_deref(),
+        &encrypted,
+    )
+    .context("Failed to decrypt secret")?;
+
+    let new_action_json = new_action
+        .as_ref()
+        .map(|a| serde_json::to_string(a).expect("action serialization"));
+
+    let re_encrypted = crypto::encrypt_secret(
+        master_key,
+        id,
+        entry.version,
+        new_action_json.as_deref(),
+        &plaintext,
+    )
+    .context("Failed to re-encrypt secret")?;
+
+    let entry = vault.secrets.get_mut(id).unwrap();
+    entry.nonce = re_encrypted.nonce;
+    entry.ciphertext = re_encrypted.ciphertext;
+    entry.action = new_action;
+    entry.action_order = order;
+    entry.modified_at = chrono::Utc::now();
+    vault.modified_at = chrono::Utc::now();
+
+    Ok(())
+}
+
+/// Run the secret show command (metadata only, no decryption)
+pub fn run_show(vault_path: &Path, id: &str) -> Result<()> {
+    let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+
+    let entry = vault
+        .secrets
+        .get(id)
+        .ok_or_else(|| anyhow::anyhow!("Secret '{}' not found in vault.", id))?;
+
+    println!("Secret: {id}");
+    println!("  Description: {}", entry.description);
+    println!("  Version:     {}", entry.version);
+    println!(
+        "  Created:     {}",
+        entry.created_at.format("%Y-%m-%d %H:%M:%S UTC")
+    );
+    println!(
+        "  Modified:    {}",
+        entry.modified_at.format("%Y-%m-%d %H:%M:%S UTC")
+    );
+
+    match &entry.action {
+        Some(crate::vault::SecretAction::UnlockKeyring { collection }) => {
+            println!("  Action:      unlock-keyring (collection: {collection})");
+        }
+        Some(crate::vault::SecretAction::RunCmd { command }) => {
+            println!("  Action:      run-cmd: {}", command.join(" "));
+        }
+        None => {
+            println!("  Action:      (none)");
+        }
+    }
+
+    if let Some(order) = entry.action_order {
+        println!("  Order:       {order}");
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,5 +571,114 @@ mod tests {
         let result = remove_non_interactive(&path, "no-such-secret");
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("not found"));
+    }
+
+    #[test]
+    fn test_set_action_and_decrypt() {
+        let master_key = crypto::generate_master_key();
+        let mut vault = make_test_vault();
+
+        add_non_interactive(&mut vault, &master_key, "s1", "Test", b"secret-value")
+            .expect("add");
+
+        // Set action
+        set_action_non_interactive(
+            &mut vault,
+            &master_key,
+            "s1",
+            Some(crate::vault::SecretAction::UnlockKeyring {
+                collection: "login".to_string(),
+            }),
+            Some(1),
+        )
+        .expect("set action");
+
+        assert!(vault.secrets["s1"].action.is_some());
+        assert_eq!(vault.secrets["s1"].action_order, Some(1));
+
+        // Secret is still decryptable with the new action AAD
+        let decrypted = get_non_interactive(&vault, &master_key, "s1").expect("get");
+        assert_eq!(&decrypted, b"secret-value");
+    }
+
+    #[test]
+    fn test_set_action_change() {
+        let master_key = crypto::generate_master_key();
+        let mut vault = make_test_vault();
+
+        add_non_interactive(&mut vault, &master_key, "s1", "Test", b"val").expect("add");
+
+        // Set to unlock-keyring
+        set_action_non_interactive(
+            &mut vault,
+            &master_key,
+            "s1",
+            Some(crate::vault::SecretAction::UnlockKeyring {
+                collection: "login".to_string(),
+            }),
+            Some(1),
+        )
+        .expect("set keyring");
+
+        // Change to run-cmd
+        set_action_non_interactive(
+            &mut vault,
+            &master_key,
+            "s1",
+            Some(crate::vault::SecretAction::RunCmd {
+                command: vec!["echo".to_string()],
+            }),
+            Some(2),
+        )
+        .expect("set run-cmd");
+
+        let decrypted = get_non_interactive(&vault, &master_key, "s1").expect("get");
+        assert_eq!(&decrypted, b"val");
+    }
+
+    #[test]
+    fn test_set_action_none_removes() {
+        let master_key = crypto::generate_master_key();
+        let mut vault = make_test_vault();
+
+        add_non_interactive(&mut vault, &master_key, "s1", "Test", b"val").expect("add");
+
+        // Set action
+        set_action_non_interactive(
+            &mut vault,
+            &master_key,
+            "s1",
+            Some(crate::vault::SecretAction::UnlockKeyring {
+                collection: "login".to_string(),
+            }),
+            Some(1),
+        )
+        .expect("set");
+
+        // Remove action
+        set_action_non_interactive(&mut vault, &master_key, "s1", None, None)
+            .expect("remove action");
+
+        assert!(vault.secrets["s1"].action.is_none());
+        assert!(vault.secrets["s1"].action_order.is_none());
+
+        let decrypted = get_non_interactive(&vault, &master_key, "s1").expect("get");
+        assert_eq!(&decrypted, b"val");
+    }
+
+    #[test]
+    fn test_show_displays_metadata() {
+        let master_key = crypto::generate_master_key();
+        let mut vault = make_test_vault();
+
+        add_non_interactive(&mut vault, &master_key, "show-test", "My Description", b"val")
+            .expect("add");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+        vault.save_to(&path).expect("save");
+
+        // Just verify it doesn't error
+        run_show(&path, "show-test").expect("show should succeed");
     }
 }

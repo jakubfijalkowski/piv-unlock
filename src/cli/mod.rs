@@ -2,6 +2,7 @@ pub mod device;
 pub mod init;
 pub mod rotate;
 pub mod secret;
+pub mod unlock;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;

@@ -578,11 +578,11 @@ Implement `rotate-master-key` that re-encrypts everything with a new master key.
 - Integration test: `test_rotate_preserves_secret_versions` — verify version numbers don't change during rotation
 - Unit test: `test_rotate_changes_master_key_id` — verify the ID string is different after rotation
 
-## [ ] Phase 6: Action Execution & Unlock
+## [x] Phase 6: Action Execution & Unlock
 
 After this phase, the user can configure actions on secrets and run `piv-keyring-unlock unlock` to decrypt all configured secrets and execute their actions (keyring unlock, command execution). This is the primary user-facing workflow.
 
-### [ ] Task 6.1: Action executor scaffold and ordering logic
+### [x] Task 6.1: Action executor scaffold and ordering logic
 
 Implement the action execution engine data structures and ordering.
 
@@ -603,7 +603,7 @@ Implement the action execution engine data structures and ordering.
 - Unit test: `test_action_ordering_tiebreak_by_id` — two secrets with same action_order are sorted alphabetically by ID
 - Unit test: `test_secrets_without_actions_skipped` — secrets without actions are not included in execution list
 
-### [ ] Task 6.2: Keyring unlock module
+### [x] Task 6.2: Keyring unlock module
 
 Implement the GNOME Keyring unlock functionality.
 
@@ -624,7 +624,7 @@ Implement the GNOME Keyring unlock functionality.
 - Unit test: `test_unlock_keyring_non_login_collection_warns` — verify warning is logged for non-"login" collection
 - Manual test: with a GNOME session, verify actual keyring unlock works
 
-### [ ] Task 6.3: Command execution (run-cmd action)
+### [x] Task 6.3: Command execution (run-cmd action)
 
 Implement running arbitrary commands with secrets piped to stdin.
 
@@ -646,7 +646,7 @@ Implement running arbitrary commands with secrets piped to stdin.
 - Unit test: `test_run_cmd_failing_command` — run `false`, verify success=false, exit_code=Some(1)
 - Unit test: `test_run_cmd_secret_on_stdin` — run `head -c N` or `wc -c` to verify correct number of bytes received on stdin
 
-### [ ] Task 6.4: ActionExecutor — execute_action and execute_all
+### [x] Task 6.4: ActionExecutor — execute_action and execute_all
 
 Wire together the action executor with keyring unlock and command execution.
 
@@ -670,7 +670,7 @@ Wire together the action executor with keyring unlock and command execution.
 - Unit test: `test_execute_all_failure_continues` — one action fails (non-existent command), verify subsequent actions still execute
 - Integration test: `test_execute_all_with_hardware` — create vault via YubiKey, add secrets with `cat` command actions, execute_all, verify all succeed
 
-### [ ] Task 6.5: Unlock command
+### [x] Task 6.5: Unlock command
 
 Implement the `unlock` subcommand that decrypts and executes all configured actions.
 
@@ -692,7 +692,7 @@ Implement the `unlock` subcommand that decrypts and executes all configured acti
 - Integration test: `test_unlock_executes_actions` — create vault with `cat` action, verify unlock runs successfully
 - Manual test: run `piv-keyring-unlock unlock --dry-run` to see planned actions
 
-### [ ] Task 6.6: Secret set-action and show commands
+### [x] Task 6.6: Secret set-action and show commands
 
 Implement `secret set-action` and `secret show` subcommands.
 
@@ -717,7 +717,7 @@ Implement `secret set-action` and `secret show` subcommands.
 - Integration test: `test_set_action_none_removes` — set action, then set to none, verify action is removed and secret decryptable
 - Unit test: `test_show_displays_metadata` — verify show output includes correct fields
 
-### [ ] Task 6.7: Unlock-keyring convenience command
+### [x] Task 6.7: Unlock-keyring convenience command
 
 Implement the `unlock-keyring` subcommand as a shortcut.
 

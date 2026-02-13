@@ -1,5 +1,7 @@
+mod action;
 mod cli;
 mod crypto;
+mod keyring;
 mod pinentry;
 mod piv;
 mod vault;
@@ -44,7 +46,7 @@ fn run(cli: Cli) -> Result<()> {
                     &vault_path,
                     name.as_deref(),
                     &piv_mgr,
-                    None, // PIN will be prompted via pinentry in future
+                    None,
                 )
             }
             DeviceCommands::List => cli::device::run_list(&vault_path),
@@ -71,11 +73,22 @@ fn run(cli: Cli) -> Result<()> {
                 SecretCommands::Remove { id } => {
                     cli::secret::run_remove(&vault_path, &id)
                 }
-                SecretCommands::SetAction { .. } => {
-                    bail!("secret set-action command not yet implemented");
-                }
-                SecretCommands::Show { .. } => {
-                    bail!("secret show command not yet implemented");
+                SecretCommands::SetAction {
+                    id,
+                    action_type,
+                    args,
+                    order,
+                } => cli::secret::run_set_action(
+                    &vault_path,
+                    &id,
+                    &action_type,
+                    &args,
+                    order,
+                    &piv_mgr,
+                    None,
+                ),
+                SecretCommands::Show { id } => {
+                    cli::secret::run_show(&vault_path, &id)
                 }
             }
         }
@@ -93,11 +106,13 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("piv change-mgm-key command not yet implemented");
             }
         },
-        Commands::Unlock { .. } => {
-            bail!("unlock command not yet implemented");
+        Commands::Unlock { dry_run } => {
+            let piv_mgr = piv::PivManager::new();
+            cli::unlock::run(&vault_path, dry_run, &piv_mgr, None)
         }
         Commands::UnlockKeyring => {
-            bail!("unlock-keyring command not yet implemented");
+            let piv_mgr = piv::PivManager::new();
+            cli::unlock::run_unlock_keyring(&vault_path, &piv_mgr, None)
         }
         Commands::RotateMasterKey => {
             let piv_mgr = piv::PivManager::new();
