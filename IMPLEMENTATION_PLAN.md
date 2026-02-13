@@ -165,7 +165,7 @@ Implement the `pinentry` module for secure PIN and secret collection via the ass
 
 Implements the two-stage encryption system: ECIES for master key protection and AES-256-GCM for secret encryption. All operations use software-only key pairs for unit tests; integration tests with hardware ECDH validate the full round-trip.
 
-### [ ] Task 3.1: Module structure, types, and error enum
+### [x] Task 3.1: Module structure, types, and error enum
 
 Set up the crypto module skeleton.
 
