@@ -6,6 +6,8 @@ RUN pacman -Syu --noconfirm \
         git \
         rustup \
         openssh \
+        yubikey-manager \
+        yubico-piv-tool \
     && pacman -Scc --noconfirm
 
 # Container user (UID/GID 1000 for userns keep-id compatibility)
