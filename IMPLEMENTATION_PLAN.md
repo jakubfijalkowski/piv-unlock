@@ -58,7 +58,7 @@ Implement YubiKey enumeration and opening by serial.
 - Integration test: `test_open_by_serial` — get serial from `list_connected()`, then `open(serial)` succeeds
 - Integration test: `test_open_nonexistent_serial` — `open(Serial::from(0u32))` returns `PivError::DeviceNotFound`
 
-### [ ] Task 2.4: PivManager — slot inspection (check_slot)
+### [x] Task 2.4: PivManager — slot inspection (check_slot)
 
 Implement reading a slot's public key and metadata.
 

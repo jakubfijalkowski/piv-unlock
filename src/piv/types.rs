@@ -26,6 +26,7 @@ impl Default for PivConfig {
 }
 
 /// Information about a connected YubiKey
+#[derive(Debug)]
 pub struct YubiKeyInfo {
     /// Device serial number
     pub serial: Serial,
@@ -38,6 +39,7 @@ pub struct YubiKeyInfo {
 }
 
 /// Metadata about a key in a slot
+#[derive(Debug)]
 pub struct SlotInfo {
     /// Algorithm of the key
     pub algorithm: AlgorithmId,
