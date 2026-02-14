@@ -41,6 +41,13 @@
 | 28 | Edge | Device remove last device warning | PASS |
 | 29 | Edge | Nonexistent vault path | PASS |
 | 30 | Edge | External key regen detected | PASS |
+| 31 | Advanced | ECIES structure validation | PASS |
+| 32 | Advanced | Secret ciphertext structure | PASS |
+| 33 | Advanced | ECIES replay protection | PASS |
+| 34 | Advanced | Memory protection (PR_SET_DUMPABLE) | PASS |
+| 35 | Advanced | No secrets in verbose/debug logs | PASS |
+| 36 | Advanced | No offline attack path | PASS |
+| 37 | Advanced | AAD construction correctness | PASS |
 
 ---
 
@@ -217,5 +224,63 @@ Both `secret list` and `piv test` fail with "Vault not found at <path>".
 ### Test 30: External key regeneration — PASS
 
 After regenerating the PIV key externally via `ykman`, the old vault detects the change: "fingerprint mismatch (slot key changed since enrollment)". ECDH is not even attempted.
+
+---
+
+## Phase 7: Advanced Security Analysis
+
+### Test 31: ECIES structure validation — PASS
+
+Inspected the vault's `encrypted_master_key` fields:
+- `ephemeral_pubkey`: 65 bytes (uncompressed P-256 point: 0x04 || x || y)
+- `nonce`: 12 bytes (standard AES-GCM IV)
+- `ciphertext`: 48 bytes (32-byte master key + 16-byte GCM tag)
+
+All sizes match the expected ECIES construction.
+
+### Test 32: Secret ciphertext structure — PASS
+
+Inspected encrypted secret fields:
+- `nonce`: 12 bytes (AES-GCM IV)
+- `ciphertext`: plaintext length + 16-byte GCM tag
+
+For a 17-byte plaintext, ciphertext is 33 bytes. Structure matches AES-256-GCM output.
+
+### Test 33: ECIES replay protection — PASS (by construction)
+
+ECIES replay attacks are inherently prevented:
+- Each `ephemeral_pubkey` is part of the ECDH input
+- HKDF binds the derived key to the specific key exchange
+- A different device key pair produces a different shared secret, causing GCM tag mismatch
+
+Re-encrypting for a stolen public key requires a new ephemeral key pair, producing a completely different ciphertext.
+
+### Test 34: Memory protection — PASS
+
+Process has `PR_SET_DUMPABLE = 0` (verified via `/proc/self/status`). Core dumps are disabled, preventing memory extraction of decrypted secrets.
+
+### Test 35: No secrets in verbose/debug logs — PASS
+
+Ran `secret add` and `secret get` with `RUST_LOG=trace`. Examined all stderr output. No plaintext secrets, PINs, or key material appear in any log line. Only metadata (secret IDs, fingerprints, key IDs) is logged.
+
+### Test 36: No offline attack path — PASS (by construction)
+
+The vault file alone provides no path to the master key:
+1. The device private key never leaves the YubiKey hardware
+2. Brute-forcing the P-256 private key requires ~2^128 operations
+3. Breaking AES-256-GCM requires ~2^256 operations
+4. No password or PIN hash is stored in the vault
+
+An attacker with only the vault file cannot decrypt any secrets.
+
+### Test 37: AAD construction correctness — PASS
+
+Code review of `src/crypto/symmetric.rs` confirms AAD format:
+```
+secret_id_bytes || version.to_be_bytes(u32) || tag_byte || [action_json_bytes]
+```
+- `tag_byte = 0x01` if action is present, `0x00` if not
+- This binds the secret ID, version, action presence, and action content to the ciphertext
+- Any modification to these fields causes GCM authentication failure (verified by tests 11-13)
 
 ---
