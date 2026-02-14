@@ -132,7 +132,7 @@ pub fn run_unlock_keyring(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]
     let (id, entry) = keyring_secrets[0];
     let collection = match &entry.action {
         Some(SecretAction::UnlockKeyring { collection }) => collection.clone(),
-        _ => unreachable!(),
+        _ => bail!("Internal error: expected unlock-keyring action"),
     };
 
     eprintln!(
@@ -152,7 +152,8 @@ pub fn run_unlock_keyring(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]
     let action_json = entry
         .action
         .as_ref()
-        .map(|a| serde_json::to_string(a).expect("action serialization"));
+        .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+        .transpose()?;
 
     let secret_value = crypto::decrypt_secret(
         &master_key,

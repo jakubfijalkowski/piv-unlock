@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use zeroize::Zeroizing;
 
 use crate::crypto;
 use crate::crypto::types::EncryptedSecret;
@@ -12,11 +13,12 @@ use crate::vault::{SecretEntry, Vault};
 use super::device::decrypt_master_key;
 
 /// Helper: get the action JSON string for AAD binding
-fn action_json(entry: &SecretEntry) -> Option<String> {
+fn action_json(entry: &SecretEntry) -> Result<Option<String>> {
     entry
         .action
         .as_ref()
-        .map(|a| serde_json::to_string(a).expect("action serialization"))
+        .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+        .transpose()
 }
 
 /// Run the secret add command
@@ -61,18 +63,37 @@ pub fn run_add(
             .to_string()
     };
 
-    // Get secret value
-    eprint!("Secret value: ");
-    io::stderr().flush()?;
-    let stdin = io::stdin();
-    let secret_value = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+    // Get secret value via pinentry (with stdin fallback)
+    let secret_value = match crate::pinentry::get_secret(
+        &crate::pinentry::PinRequest {
+            title: "Secret Value".to_string(),
+            description: format!("Enter the secret value for '{id}'"),
+            prompt: "Secret:".to_string(),
+            error: None,
+        },
+        false,
+    ) {
+        Ok(val) => val,
+        Err(crate::pinentry::PinentryError::Cancelled) => {
+            bail!("Secret entry cancelled.");
+        }
+        Err(e) => {
+            log::debug!("Pinentry unavailable ({e}), falling back to stdin");
+            eprint!("Secret value: ");
+            io::stderr().flush()?;
+            let stdin = io::stdin();
+            let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+            Zeroizing::new(line)
+        }
+    };
 
     // Preserve existing action for AAD binding during encryption
     let existing_action = vault.secrets.get(id).and_then(|e| e.action.clone());
     let existing_action_order = vault.secrets.get(id).and_then(|e| e.action_order);
     let action_json = existing_action
         .as_ref()
-        .map(|a| serde_json::to_string(a).expect("action serialization"));
+        .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+        .transpose()?;
 
     // Encrypt
     let encrypted = crypto::encrypt_secret(
@@ -128,7 +149,8 @@ pub fn add_non_interactive(
     let existing_action_order = vault.secrets.get(id).and_then(|e| e.action_order);
     let action_json = existing_action
         .as_ref()
-        .map(|a| serde_json::to_string(a).expect("action serialization"));
+        .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+        .transpose()?;
 
     let encrypted = crypto::encrypt_secret(
         master_key,
@@ -178,7 +200,7 @@ pub fn run_get(vault_path: &Path, id: &str, piv: &PivManager, pin: Option<&[u8]>
         ciphertext: entry.ciphertext.clone(),
     };
 
-    let aj = action_json(entry);
+    let aj = action_json(entry)?;
     let decrypted =
         crypto::decrypt_secret(&master_key, id, entry.version, aj.as_deref(), &encrypted)
             .context("Failed to decrypt secret")?;
@@ -204,7 +226,7 @@ pub fn get_non_interactive(vault: &Vault, master_key: &MasterKey, id: &str) -> R
         ciphertext: entry.ciphertext.clone(),
     };
 
-    let aj = action_json(entry);
+    let aj = action_json(entry)?;
     let decrypted =
         crypto::decrypt_secret(master_key, id, entry.version, aj.as_deref(), &encrypted)
             .context("Failed to decrypt secret")?;
@@ -349,7 +371,7 @@ pub fn run_set_action(
         ciphertext: entry.ciphertext.clone(),
     };
 
-    let old_action_json = action_json(entry);
+    let old_action_json = action_json(entry)?;
     let plaintext = crypto::decrypt_secret(
         &master_key,
         id,
@@ -362,7 +384,8 @@ pub fn run_set_action(
     // Re-encrypt with new action AAD
     let new_action_json = new_action
         .as_ref()
-        .map(|a| serde_json::to_string(a).expect("action serialization"));
+        .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+        .transpose()?;
 
     let re_encrypted = crypto::encrypt_secret(
         &master_key,
@@ -413,7 +436,7 @@ pub fn set_action_non_interactive(
         ciphertext: entry.ciphertext.clone(),
     };
 
-    let old_action_json = action_json(entry);
+    let old_action_json = action_json(entry)?;
     let plaintext = crypto::decrypt_secret(
         master_key,
         id,
@@ -425,7 +448,8 @@ pub fn set_action_non_interactive(
 
     let new_action_json = new_action
         .as_ref()
-        .map(|a| serde_json::to_string(a).expect("action serialization"));
+        .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+        .transpose()?;
 
     let re_encrypted = crypto::encrypt_secret(
         master_key,

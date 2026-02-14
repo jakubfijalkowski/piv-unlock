@@ -1,13 +1,20 @@
 use anyhow::{Context, Result, bail};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use zeroize::Zeroizing;
 
 use crate::piv::PivManager;
 use crate::vault::Vault;
 
 /// Run the piv status command
 pub fn run_status(vault_path: Option<&Path>, piv: &PivManager) -> Result<()> {
-    let vault = vault_path.and_then(|p| Vault::load_from(p).ok());
+    let vault = vault_path.and_then(|p| match Vault::load_from(p) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!("Failed to load vault: {e}");
+            None
+        }
+    });
 
     let devices = piv
         .list_connected()
@@ -82,14 +89,8 @@ pub fn run_change_pin(piv: &PivManager) -> Result<()> {
     let serial = devices[0].serial;
     eprintln!("Using YubiKey serial {}", u32::from(serial));
 
-    eprint!("Current PIN: ");
-    io::stderr().flush()?;
-    let stdin = io::stdin();
-    let old_pin = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-
-    eprint!("New PIN: ");
-    io::stderr().flush()?;
-    let new_pin = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+    let old_pin = collect_pin_with_prompt("Enter your current YubiKey PIN", "Current PIN:")?;
+    let new_pin = collect_pin_with_prompt("Enter your new YubiKey PIN", "New PIN:")?;
 
     let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
     piv.change_pin(
@@ -101,6 +102,29 @@ pub fn run_change_pin(piv: &PivManager) -> Result<()> {
 
     eprintln!("PIN changed successfully.");
     Ok(())
+}
+
+/// Collect a PIN via pinentry with stdin fallback
+fn collect_pin_with_prompt(description: &str, prompt: &str) -> Result<Zeroizing<String>> {
+    match crate::pinentry::get_pin(&crate::pinentry::PinRequest {
+        title: "YubiKey PIN".to_string(),
+        description: description.to_string(),
+        prompt: prompt.to_string(),
+        error: None,
+    }) {
+        Ok(pin) => Ok(pin),
+        Err(crate::pinentry::PinentryError::Cancelled) => {
+            bail!("PIN entry cancelled.");
+        }
+        Err(e) => {
+            log::debug!("Pinentry unavailable ({e}), falling back to stdin");
+            eprint!("{} ", prompt);
+            io::stderr().flush()?;
+            let stdin = io::stdin();
+            let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+            Ok(Zeroizing::new(line))
+        }
+    }
 }
 
 /// Run the piv change-mgm-key command
@@ -118,10 +142,10 @@ pub fn run_change_mgm_key(piv: &PivManager) -> Result<()> {
 
     let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
 
-    eprint!("Current management key (hex, empty=default): ");
-    io::stderr().flush()?;
-    let stdin = io::stdin();
-    let current = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+    let current = collect_pin_with_prompt(
+        "Enter current management key (hex, empty=default)",
+        "Current key:",
+    )?;
 
     let current_key = if current.trim().is_empty() {
         PivManager::get_default_mgm_key(&yubikey).context("Failed to get default management key")?
@@ -130,9 +154,10 @@ pub fn run_change_mgm_key(piv: &PivManager) -> Result<()> {
             .context("Invalid current management key")?
     };
 
-    eprint!("New management key (hex): ");
-    io::stderr().flush()?;
-    let new_key_hex = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+    let new_key_hex = collect_pin_with_prompt(
+        "Enter new management key (hex)",
+        "New key:",
+    )?;
 
     let new_key = PivManager::parse_mgm_key(new_key_hex.trim(), &yubikey.version())
         .context("Invalid new management key")?;

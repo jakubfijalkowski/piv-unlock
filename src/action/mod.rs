@@ -114,10 +114,22 @@ impl ActionExecutor {
                 ciphertext: entry.ciphertext.clone(),
             };
 
-            let action_json = entry
+            let action_json = match entry
                 .action
                 .as_ref()
-                .map(|a| serde_json::to_string(a).expect("action serialization"));
+                .map(serde_json::to_string)
+                .transpose()
+            {
+                Ok(json) => json,
+                Err(e) => {
+                    results.push(ActionResult {
+                        secret_id: id.clone(),
+                        success: false,
+                        message: format!("Failed to serialize action for AAD: {e}"),
+                    });
+                    continue;
+                }
+            };
 
             match crypto::decrypt_secret(
                 master_key,

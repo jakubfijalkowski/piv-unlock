@@ -30,7 +30,8 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
         let action_json = entry
             .action
             .as_ref()
-            .map(|a| serde_json::to_string(a).expect("action serialization"));
+            .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+            .transpose()?;
 
         let plaintext = crypto::decrypt_secret(
             &old_master_key,
@@ -56,7 +57,8 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
         let action_json = entry
             .action
             .as_ref()
-            .map(|a| serde_json::to_string(a).expect("action serialization"));
+            .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+            .transpose()?;
 
         let re_encrypted = crypto::encrypt_secret(
             &new_master_key,
@@ -160,7 +162,8 @@ pub fn rotate_non_interactive(
         let action_json = entry
             .action
             .as_ref()
-            .map(|a| serde_json::to_string(a).expect("action serialization"));
+            .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+            .transpose()?;
 
         let plaintext = crypto::decrypt_secret(
             old_master_key,
@@ -181,7 +184,8 @@ pub fn rotate_non_interactive(
         let action_json = entry
             .action
             .as_ref()
-            .map(|a| serde_json::to_string(a).expect("action serialization"));
+            .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+            .transpose()?;
 
         let re_encrypted = crypto::encrypt_secret(
             new_master_key,

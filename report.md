@@ -152,6 +152,9 @@ The `unlock --dry-run` command shows action metadata from the vault without decr
 - Corrupt JSON rejected: **PASS**
 - Wrong version rejected: **PASS**
 - Nonexistent vault path: clear error message: **PASS**
+- Nonce uniqueness across 5 secrets: all unique: **PASS**
+- Cross-vault secret swap: rejected (GCM auth failure): **PASS**
+- PIN change via CLI: old PIN rejected, new PIN accepted: **PASS**
 
 ---
 
@@ -166,13 +169,58 @@ The `unlock --dry-run` command shows action metadata from the vault without decr
 6. **No secrets in logs**: Even at TRACE level, no key material is logged.
 7. **PIN retry limiting**: YubiKey hardware enforces 3-attempt limit with PUK recovery.
 8. **Fingerprint checking**: External key changes detected before ECDH attempt.
-
-### No Issues Found
-All tested attack vectors are properly mitigated. The cryptographic construction is sound.
+9. **Command injection safe**: Commands passed as array to `Command::new().args()`, not through a shell.
+10. **Secret delivery via stdin**: Secrets piped to subprocesses via stdin, not CLI args or env vars.
 
 ---
 
-## 10. Warnings (Non-Security)
+## 10. Code Review Findings (Fixed)
 
-1. **Integration tests require `--test-threads=1`**: Parallel YubiKey access causes PC/SC errors. Consider documenting this or adding a test mutex.
-2. **3 clippy warnings in integration test code**: Unused imports/constants in `test_defaults.rs` and `test_harness.rs`.
+Three automated code review agents (security, data-integrity, error-handling) identified the following bugs, all fixed in this session:
+
+| # | Severity | File | Issue | Fix |
+|---|----------|------|-------|-----|
+| 1 | HIGH | `cli/secret.rs` | `secret add` read secret value from stdin in cleartext, violating spec ("All PINs and secrets collected via pinentry") | Now uses pinentry with stdin fallback |
+| 2 | MEDIUM | `cli/piv_cmds.rs` | `piv change-pin` read PINs from stdin without pinentry or echo suppression | Now uses pinentry with stdin fallback |
+| 3 | MEDIUM | `cli/piv_cmds.rs` | `piv change-mgm-key` read management key from stdin without pinentry | Now uses pinentry with stdin fallback |
+| 4 | MEDIUM | Multiple files | `action_json()` used `expect()` on `serde_json::to_string()` in production code — potential panic | Converted to return `Result` with proper error propagation |
+| 5 | LOW | `cli/unlock.rs` | `unreachable!()` in `run_unlock_keyring` — would panic on logic bug | Changed to `bail!()` for graceful error |
+| 6 | LOW | `cli/piv_cmds.rs` | `piv status` silently swallowed vault load errors | Now logs warning via `log::warn!` |
+
+---
+
+## 11. Code Review Findings (Not Fixed — Documented)
+
+The following findings are design-level issues or very low probability. Documenting for future consideration.
+
+### Data Integrity
+- **No file locking on vault mutations**: Concurrent instances could cause lost updates. Low risk for single-user CLI tool. Fix: use `flock()`.
+- **Rotation silently removes disconnected devices**: `rotate-master-key` removes devices not connected during rotation without confirmation. Could lock out backup YubiKeys. Fix: require confirmation or abort if not all devices connected.
+- **`set-action` does not increment version counter**: Re-encryption uses same version. Semantically inconsistent but not a security issue (AAD still binds correctly).
+- **Action JSON re-serialization for AAD is fragile**: A serde update could change serialization order, breaking AAD verification for existing secrets. Fix: store canonical AAD JSON.
+- **`master_key_id` has only 32 bits of entropy**: Birthday collision at ~65K rotations. Fix: increase to 8+ bytes.
+- **HashMap non-deterministic serialization**: Vault JSON key order varies between saves. Cosmetic only.
+
+### Security (Low Severity)
+- **AAD construction has no length prefix on `secret_id`**: Theoretical ambiguity between `(id, version)` pairs. Requires crafted IDs with null bytes; practically unexploitable.
+- **ECIES does not include ephemeral pubkey in AAD**: Standard ECIES design — ephemeral key is implicitly authenticated via ECDH.
+- **HKDF without salt**: Acceptable per RFC 5869; ECDH shared secret has sufficient entropy.
+- **`mlock` defined but never called**: Sensitive data could be swapped to disk. `PR_SET_DUMPABLE=0` mitigates.
+- **`SharedSecret` from p256 may not be zeroized on drop**: Intermediate value, requires memory inspection to exploit.
+- **`PINENTRY_PROGRAM` trusted from environment**: Consistent with GPG's design, not a bug.
+
+### Robustness (Low Severity)
+- **`expect()` on RNG failure**: `generate_master_key()` panics if OS RNG unavailable. Extremely rare on Linux.
+- **`expect("HOME not set")` in `default_path()`**: Panics if `HOME` unset. Mitigated by `--vault-path` flag.
+- **Stdin EOF produces empty string silently**: `unwrap_or(Ok(String::new()))` pattern. For PINs, the empty PIN check catches this.
+- **ECDH timeout doesn't truly abort**: Scoped thread blocks until hardware completes even after timeout.
+- **Spawned `notify-send` never waited**: Minor zombie process potential.
+- **pinentry child not killed on protocol error**: Process may linger briefly.
+- **Version counter u32 overflow**: After ~4 billion updates. Practically impossible.
+
+---
+
+## 12. Warnings (Non-Security)
+
+1. **Integration tests require `--test-threads=1`**: Parallel YubiKey access causes PC/SC errors.
+2. **Clippy warnings fixed**: Removed unused import in `test_harness.rs`, added `#[allow(dead_code)]` to test constants.
