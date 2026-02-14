@@ -35,13 +35,69 @@ This design allows adding/removing YubiKeys without re-encrypting all secrets, a
 
 ## Architecture
 
-The codebase is a single Rust binary crate. Detailed specifications exist in `specs/` covering the CLI, crypto module, PIV management, secret management, dev environment, and testing strategy. The implementation follows these specs; deviations are tracked in `DIVERGE.md`.
+The codebase is a single Rust binary crate (~5,400 lines). Detailed specifications exist in `specs/` covering the CLI, crypto module, PIV management, secret management, dev environment, and testing strategy. The implementation follows these specs; deviations are tracked in `DIVERGE.md`.
 
-**Key dependencies:** The `yubikey` crate is pinned to a git dependency from `iqlusioninc/yubikey.rs` (main branch) for newer management-key APIs.
+### Module layout
 
-**Vault location:** `~/.local/share/piv-keyring-unlock/vault.json` — stores enrolled devices (with per-device encrypted master key) and encrypted secrets.
+```
+src/
+├── main.rs          Entry point, CLI dispatch, memory protection init
+├── cli/             CLI command implementations
+│   ├── mod.rs       clap definitions (Cli, Commands, subcommands, value enums)
+│   ├── init.rs      Vault creation with first YubiKey enrollment
+│   ├── device.rs    device add/list/remove, PIN collection helper
+│   ├── secret.rs    secret add/get/list/remove/show/set-action
+│   ├── unlock.rs    unlock (execute all actions) and unlock-keyring shortcut
+│   ├── rotate.rs    Master key rotation (re-encrypts all secrets + all device copies)
+│   └── piv_cmds.rs  piv status/test/change-pin/change-mgm-key
+├── crypto/          Cryptographic operations (no hardware dependency)
+│   ├── types.rs     MasterKey, SecretValue, EciesEncryptedData, EncryptedSecret
+│   ├── ecies.rs     ECIES encrypt/decrypt (ephemeral ECDH + HKDF + AES-256-GCM)
+│   ├── symmetric.rs AES-256-GCM secret encrypt/decrypt with AAD binding
+│   ├── kdf.rs       HKDF-SHA256 key derivation
+│   ├── util.rs      Master key generation, fingerprinting, base64 helpers
+│   └── error.rs     CryptoError enum
+├── piv/             YubiKey PIV operations
+│   ├── manager.rs   PivManager: key generation, ECDH, slot inspection, PIN/mgm-key changes
+│   ├── types.rs     PivConfig, YubiKeyInfo, SlotInfo
+│   ├── error.rs     PivError enum (WrongPin, TouchTimeout, etc.)
+│   ├── test_defaults.rs  Factory-default PIN/PUK/mgm-key constants [integration only]
+│   └── test_harness.rs   Integration test helpers [integration only]
+├── vault/           Vault storage
+│   ├── mod.rs       Vault I/O (load/save with atomic write + fsync + rename)
+│   ├── types.rs     Vault, Device, SecretEntry, SecretAction structs
+│   └── error.rs     VaultError enum
+├── action/          Action execution engine
+│   ├── mod.rs       ActionExecutor, ordered execution of all actions
+│   ├── cmd.rs       RunCmd: spawn process with secret on stdin
+│   └── error.rs     ActionError enum
+├── pinentry.rs      Secure PIN/secret collection via pinentry (Assuan protocol)
+├── keyring.rs       GNOME Keyring unlock via gnome-keyring-daemon --unlock
+├── notify.rs        Desktop notifications via notify-send (touch prompts)
+└── memory.rs        PR_SET_DUMPABLE, mlock/munlock
+```
 
-**YubiKey slots:** R1 for production, R20 for integration tests. Default PIN policy is `Once`, touch policy is `Never`.
+### Key dependencies
+
+- **`yubikey`** — Pinned to git dependency from `iqlusioninc/yubikey.rs` (main branch) for AES management-key APIs not yet on crates.io. This pulls in pre-release crypto crates; see `DIVERGE.md` for exact version pins.
+- **`p256`** (`=0.14.0-pre.11`) — P-256 ECDH, key parsing, arithmetic
+- **`aes-gcm`** (`0.10`) — AES-256-GCM symmetric encryption
+- **`hkdf`** (`=0.13.0-rc.1`) + **`sha2`** (`=0.11.0-rc.2`) — Key derivation
+- **`zeroize`** (`1`) — Secure memory cleanup for all sensitive types
+- **`clap`** (`4`) — CLI parsing with derive macros
+- **`anyhow`** — Application-level error handling
+- **`serde`** + **`serde_json`** — Vault serialization
+- **`libc`** — Linux syscalls (prctl, mlock)
+
+### Key design details
+
+- **Vault location:** `~/.local/share/piv-keyring-unlock/vault.json` — stores enrolled devices (with per-device encrypted master key) and encrypted secrets.
+- **YubiKey slots:** R1 for production, R20 for integration tests.
+- **Default policies:** PIN policy `Once`, touch policy `Never`.
+- **AAD binding:** Secret ciphertext is bound to `secret_id || version || action_json` via AES-GCM AAD — prevents swapping, rollback, and action substitution.
+- **Atomic vault writes:** write to `.tmp` → fsync → rename, with 0600 file / 0700 directory permissions.
+- **PIN entry:** All PINs and secrets collected via `pinentry` (Assuan protocol), never from stdin or CLI args.
+- **Memory protection:** `PR_SET_DUMPABLE=0` at startup; all sensitive types use `Zeroizing<T>`.
 
 ## Workflow
 
@@ -57,9 +113,9 @@ When implementing (`/go`): do one task at a time, test thoroughly, record deviat
 ## Rust Defaults
 
 - **Edition:** 2024
-- **Error handling:** `anyhow` for application errors
-- **CLI parsing:** `clap`
-- **Logging:** `env_logger`
-- **Crypto:** `p256` (ECDH/ECDSA), `aes-gcm` (symmetric encryption), `hkdf` + `sha2` (key derivation)
-- **Memory safety:** All sensitive data uses `zeroize`/zeroizing types — secrets must never be logged at any level
+- **Error handling:** `anyhow` for application errors, `thiserror` for library-style error enums
+- **CLI parsing:** `clap` with derive macros
+- **Logging:** `env_logger` — default filter `error`, `-v` flag switches to `info`
+- **Crypto:** `p256` (ECDH), `aes-gcm` (symmetric encryption), `hkdf` + `sha2` (key derivation)
+- **Memory safety:** All sensitive data uses `zeroize`/`Zeroizing` types — secrets must never be logged at any level
 - **Testing:** Unit tests use software P-256 key pairs (no hardware); integration tests are gated behind the `integration` feature flag and require a real YubiKey with factory-default credentials
