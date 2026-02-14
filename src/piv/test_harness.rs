@@ -1,4 +1,3 @@
-use super::test_defaults;
 use super::types::PivConfig;
 use yubikey::piv::RetiredSlotId;
 use yubikey::{MgmKey, PinPolicy, TouchPolicy, YubiKey};
