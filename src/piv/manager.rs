@@ -41,11 +41,6 @@ impl PivManager {
         Self { config }
     }
 
-    /// Access the current config
-    pub fn config(&self) -> &PivConfig {
-        &self.config
-    }
-
     /// List all connected YubiKeys with their status
     pub fn list_connected(&self) -> Result<Vec<YubiKeyInfo>, PivError> {
         let mut readers = Context::open().map_err(|e| {
@@ -362,7 +357,7 @@ impl PivManager {
 
 /// Decode a hex string to bytes. Returns None if the string is invalid hex.
 fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())

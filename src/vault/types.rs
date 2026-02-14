@@ -99,11 +99,13 @@ impl Vault {
     }
 
     /// Get all enrolled device serial numbers
+    #[cfg(test)]
     pub fn device_serials(&self) -> Vec<u32> {
         self.devices.iter().map(|d| d.serial).collect()
     }
 
     /// Get all secret IDs
+    #[cfg(test)]
     pub fn secret_ids(&self) -> Vec<&str> {
         self.secrets.keys().map(|s| s.as_str()).collect()
     }
@@ -144,11 +146,6 @@ impl Vault {
         data_dir.join("piv-keyring-unlock").join("vault.json")
     }
 
-    /// Load vault from default path
-    pub fn load() -> Result<Self, VaultError> {
-        Self::load_from(&Self::default_path())
-    }
-
     /// Load vault from a specific path
     pub fn load_from(path: &Path) -> Result<Self, VaultError> {
         let contents = std::fs::read_to_string(path).map_err(|e| {
@@ -171,11 +168,6 @@ impl Vault {
         Ok(vault)
     }
 
-    /// Save vault to default path
-    pub fn save(&self) -> Result<(), VaultError> {
-        self.save_to(&Self::default_path())
-    }
-
     /// Save vault to a specific path with atomic write-fsync-rename
     pub fn save_to(&self, path: &Path) -> Result<(), VaultError> {
         use std::fs;
@@ -183,11 +175,11 @@ impl Vault {
         use std::os::unix::fs::PermissionsExt;
 
         // Create parent directory with mode 0700 if needed
-        if let Some(parent) = path.parent() {
-            if !parent.exists() {
-                fs::create_dir_all(parent)?;
-                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.exists()
+        {
+            fs::create_dir_all(parent)?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
         }
 
         // Serialize to pretty JSON

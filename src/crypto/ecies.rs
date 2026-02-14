@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 /// public key, derives an AES-256 key using HKDF-SHA256, and encrypts the
 /// plaintext with AES-256-GCM. The ephemeral public key is included in the
 /// output so the recipient can compute the same shared secret.
+#[allow(deprecated)] // Nonce::from_slice — aes-gcm pins generic-array 0.14
 pub fn encrypt_for_pubkey(
     plaintext: &[u8],
     recipient_pubkey: &PublicKey,
@@ -72,6 +73,7 @@ pub fn parse_ephemeral_pubkey(encrypted: &EciesEncryptedData) -> Result<PublicKe
 ///
 /// The shared secret is typically computed by a YubiKey performing ECDH
 /// with the ephemeral public key from the encrypted data.
+#[allow(deprecated)] // Nonce::from_slice — aes-gcm pins generic-array 0.14
 pub fn decrypt_with_shared_secret(
     encrypted: &EciesEncryptedData,
     shared_secret: &SharedSecret,

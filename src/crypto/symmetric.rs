@@ -31,6 +31,7 @@ fn build_aad(secret_id: &str, version: u32, action_json: Option<&str>) -> Vec<u8
 ///
 /// The secret_id, version, and optional action JSON are included as AAD
 /// to prevent ciphertext swapping, version rollback, and action substitution.
+#[allow(deprecated)] // Nonce::from_slice — aes-gcm pins generic-array 0.14
 pub fn encrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
@@ -64,6 +65,7 @@ pub fn encrypt_secret(
 ///
 /// The secret_id, version, and action_json must match the values used during
 /// encryption, or decryption will fail (AAD mismatch).
+#[allow(deprecated)] // Nonce::from_slice — aes-gcm pins generic-array 0.14
 pub fn decrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,

@@ -4,8 +4,6 @@ pub mod error;
 use crate::crypto;
 use crate::crypto::types::{EncryptedSecret, MasterKey};
 use crate::vault::{SecretAction, Vault};
-pub use error::ActionError;
-
 /// Result of executing a single action
 #[derive(Debug)]
 pub struct ActionResult {
@@ -183,7 +181,6 @@ mod tests {
     use crate::crypto::types::EciesEncryptedData;
     use crate::vault::{Device, SecretEntry};
     use chrono::Utc;
-    use std::collections::HashMap;
 
     fn make_secret_entry(
         action: Option<SecretAction>,

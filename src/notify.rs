@@ -2,10 +2,12 @@ use std::process::Command;
 
 /// Desktop notification for touch prompts.
 /// Uses notify-send as a simple approach (no zbus dependency needed).
+#[allow(dead_code)]
 pub struct Notifier {
     available: bool,
 }
 
+#[allow(dead_code)]
 impl Notifier {
     /// Create a new notifier. Checks if notify-send is available.
     pub fn new() -> Self {

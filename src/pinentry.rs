@@ -103,6 +103,7 @@ pub fn get_pin(request: &PinRequest) -> Result<Zeroizing<String>, PinentryError>
 }
 
 /// Collect a secret from the user via pinentry, optionally with confirmation.
+#[allow(dead_code)]
 pub fn get_secret(request: &PinRequest, confirm: bool) -> Result<Zeroizing<String>, PinentryError> {
     run_pinentry(request, confirm)
 }

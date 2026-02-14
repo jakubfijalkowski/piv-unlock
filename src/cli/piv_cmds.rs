@@ -59,7 +59,7 @@ pub fn run_test(
 
     eprintln!("Testing decryption with enrolled YubiKey...");
 
-    let master_key = crate::cli::device::decrypt_master_key(&vault, piv, pin)?;
+    let _master_key = crate::cli::device::decrypt_master_key(&vault, piv, pin)?;
 
     // If we got here, decryption succeeded
     let key_id = &vault.master_key_id;

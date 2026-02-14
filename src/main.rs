@@ -27,8 +27,10 @@ fn main() {
 fn make_piv_manager(touch_timeout: Option<u64>) -> piv::PivManager {
     match touch_timeout {
         Some(secs) => {
-            let mut config = piv::PivConfig::default();
-            config.touch_timeout_secs = secs;
+            let config = piv::PivConfig {
+                touch_timeout_secs: secs,
+                ..piv::PivConfig::default()
+            };
             piv::PivManager::with_config(config)
         }
         None => piv::PivManager::new(),

@@ -30,7 +30,7 @@ pub fn collect_pin_if_needed(
                 && yk
                     .slot_info
                     .as_ref()
-                    .map_or(true, |si| !matches!(si.pin_policy, PinPolicy::Never))
+                    .is_none_or(|si| !matches!(si.pin_policy, PinPolicy::Never))
         })
     });
 
@@ -222,7 +222,7 @@ pub fn run_add(
     // 4. Get or generate key for the new device
     let public_key = if let Some(ref pk) = new_info.public_key {
         eprintln!("Using existing key in slot.");
-        pk.clone()
+        *pk
     } else {
         eprintln!("No key found in slot. Generating a new ECC P-256 key...");
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
@@ -290,7 +290,7 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    println!("{:<12} {:<24} {}", "SERIAL", "NAME", "ENROLLED");
+    println!("{:<12} {:<24} ENROLLED", "SERIAL", "NAME");
     println!("{}", "-".repeat(60));
     for device in &vault.devices {
         println!(
@@ -355,6 +355,7 @@ pub fn run_remove(vault_path: &Path, serial: u32) -> Result<()> {
 }
 
 /// Non-interactive device remove for testing
+#[cfg(test)]
 pub fn run_remove_non_interactive(vault_path: &Path, serial: u32) -> Result<()> {
     let mut vault = Vault::load_from(vault_path)
         .context("Failed to load vault")?;

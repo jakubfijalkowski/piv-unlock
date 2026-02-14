@@ -8,10 +8,6 @@ pub enum CryptoError {
     #[error("invalid public key: {0}")]
     InvalidPublicKey(String),
 
-    /// ECDH key agreement failed
-    #[error("ECDH key agreement failed")]
-    EcdhFailed,
-
     /// HKDF key derivation failed
     #[error("key derivation failed: {0}")]
     KeyDerivationFailed(String),

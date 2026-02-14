@@ -2,6 +2,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Result of attempting to unlock a GNOME Keyring collection
+#[allow(dead_code)]
 #[derive(Debug)]
 pub enum KeyringUnlockResult {
     Success,
@@ -34,12 +35,12 @@ pub fn unlock_keyring(password: &[u8], collection: &str) -> KeyringUnlockResult 
     };
 
     // Write password to stdin
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(password) {
-            return KeyringUnlockResult::Error(format!("Failed to write password: {e}"));
-        }
-        // stdin closed on drop
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(password)
+    {
+        return KeyringUnlockResult::Error(format!("Failed to write password: {e}"));
     }
+    // stdin closed on drop
 
     match child.wait() {
         Ok(status) if status.success() => KeyringUnlockResult::Success,

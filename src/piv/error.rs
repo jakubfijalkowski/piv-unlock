@@ -1,6 +1,7 @@
 use yubikey::piv::{AlgorithmId, RetiredSlotId};
 use yubikey::Serial;
 
+#[allow(dead_code)]
 #[derive(Debug, thiserror::Error)]
 pub enum PivError {
     #[error("No YubiKey connected")]

@@ -3,7 +3,9 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use crate::crypto;
-use crate::crypto::types::{EncryptedSecret, MasterKey};
+use crate::crypto::types::EncryptedSecret;
+#[cfg(test)]
+use crate::crypto::types::MasterKey;
 use crate::piv::PivManager;
 use crate::vault::{SecretEntry, Vault};
 
@@ -90,6 +92,7 @@ pub fn run_add(
 }
 
 /// Non-interactive secret add for testing
+#[cfg(test)]
 pub fn add_non_interactive(
     vault: &mut Vault,
     master_key: &MasterKey,
@@ -168,6 +171,7 @@ pub fn run_get(
 }
 
 /// Non-interactive get for testing — returns the decrypted value
+#[cfg(test)]
 pub fn get_non_interactive(
     vault: &Vault,
     master_key: &MasterKey,
@@ -205,7 +209,7 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    println!("{:<20} {:<30} {:<8} {}", "ID", "DESCRIPTION", "VERSION", "MODIFIED");
+    println!("{:<20} {:<30} {:<8} MODIFIED", "ID", "DESCRIPTION", "VERSION");
     println!("{}", "-".repeat(80));
 
     let mut ids: Vec<&String> = vault.secrets.keys().collect();
@@ -259,6 +263,7 @@ pub fn run_remove(vault_path: &Path, id: &str) -> Result<()> {
 }
 
 /// Non-interactive secret remove for testing
+#[cfg(test)]
 pub fn remove_non_interactive(vault_path: &Path, id: &str) -> Result<()> {
     let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
@@ -365,6 +370,7 @@ pub fn run_set_action(
 }
 
 /// Non-interactive set-action for testing
+#[cfg(test)]
 pub fn set_action_non_interactive(
     vault: &mut Vault,
     master_key: &MasterKey,

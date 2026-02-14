@@ -2,7 +2,9 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 use crate::crypto;
-use crate::crypto::types::{EncryptedSecret, MasterKey};
+use crate::crypto::types::EncryptedSecret;
+#[cfg(test)]
+use crate::crypto::types::MasterKey;
 use crate::piv::PivManager;
 use crate::vault::{Vault, generate_master_key_id};
 
@@ -144,6 +146,7 @@ pub fn run(
 }
 
 /// Non-interactive rotation for testing (no device connectivity check needed)
+#[cfg(test)]
 pub fn rotate_non_interactive(
     vault: &mut Vault,
     old_master_key: &MasterKey,

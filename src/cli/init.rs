@@ -81,7 +81,7 @@ pub fn run(
     // 4. Check if slot has a key
     let public_key = if let Some(ref pk) = selected.public_key {
         eprintln!("Using existing key in slot.");
-        pk.clone()
+        *pk
     } else {
         // Slot is empty — generate a key
         eprintln!("No key found in slot. Generating a new ECC P-256 key...");
@@ -191,7 +191,7 @@ pub fn run_non_interactive(
     let serial = selected.serial;
 
     let public_key = if let Some(ref pk) = selected.public_key {
-        pk.clone()
+        *pk
     } else {
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
         let mgm_key = PivManager::get_default_mgm_key(&yubikey)?;
