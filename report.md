@@ -18,21 +18,21 @@
 | 5 | PIN Policy | PinPolicy::Once — retry counter decrements | PASS |
 | 6 | PIN Policy | PinPolicy::Once — correct PIN resets counter | PASS |
 | 7 | PIN Policy | PinPolicy::Always — PIN required every time | PASS |
-| 8 | Crypto | Ciphertext tampering detected | |
-| 9 | Crypto | Nonce tampering detected | |
-| 10 | Crypto | Ephemeral pubkey tampering detected | |
-| 11 | Crypto | Secret ID swap detected (AAD binding) | |
-| 12 | Crypto | Action substitution detected (AAD binding) | |
-| 13 | Crypto | Version rollback detected (AAD binding) | |
-| 14 | Crypto | Each encryption produces unique ciphertext | |
-| 15 | Crypto | Master key rotation re-encrypts all secrets | |
-| 16 | Crypto | Old master key cannot decrypt after rotation | |
-| 17 | Crypto | Different vaults produce different master keys | |
-| 18 | Vault | File permissions enforced (0600) | |
-| 19 | Vault | Directory permissions enforced (0700) | |
-| 20 | Vault | Atomic write (no partial writes) | |
-| 21 | Vault | Corrupt JSON rejected | |
-| 22 | Vault | Wrong version rejected | |
+| 8 | Crypto | Ciphertext tampering detected | PASS |
+| 9 | Crypto | Nonce tampering detected | PASS |
+| 10 | Crypto | Ephemeral pubkey tampering detected | PASS |
+| 11 | Crypto | Secret ID swap detected (AAD binding) | PASS |
+| 12 | Crypto | Action substitution detected (AAD binding) | PASS |
+| 13 | Crypto | Version rollback detected (AAD binding) | PASS |
+| 14 | Crypto | Each encryption produces unique ciphertext | PASS |
+| 15 | Crypto | Master key rotation re-encrypts all secrets | PASS |
+| 16 | Crypto | Old master key cannot decrypt after rotation | PASS |
+| 17 | Crypto | Different vaults produce different master keys | PASS |
+| 18 | Vault | File permissions enforced (0600) | PASS |
+| 19 | Vault | Directory permissions enforced (0700) | PASS |
+| 20 | Vault | Atomic write (no partial writes) | PASS |
+| 21 | Vault | Corrupt JSON rejected | PASS |
+| 22 | Vault | Wrong version rejected | PASS |
 | 23 | Edge | Empty secret value | |
 | 24 | Edge | Large secret (64 KB) | |
 | 25 | Edge | Special characters in secret ID | |
@@ -101,5 +101,85 @@ After reducing counter to 1, correct PIN succeeded. Next wrong PIN showed "2 att
 ### Test 7: PIN required every time — PASS
 
 Without PIN: fails. With PIN: succeeds. Repeated with PIN: succeeds again. Each invocation correctly requires PIN.
+
+---
+
+## Phase 4: Crypto Tampering
+
+### Setup
+
+- Reset PIV, initialized with `--pin-policy never` (simplifies testing)
+- Created two secrets: `secret-alpha` (with action) and `secret-beta` (no action)
+
+### Test 8: Ciphertext tampering — PASS
+
+Flipped one byte in `secret-alpha`'s ciphertext. Decryption fails with "authentication tag mismatch". AES-256-GCM integrity check works.
+
+### Test 9: Nonce tampering — PASS
+
+Flipped one byte in the nonce. Decryption fails with "authentication tag mismatch".
+
+### Test 10: Ephemeral pubkey tampering — PASS
+
+- **Invalid point**: Byte flip produces invalid EC point, rejected with "invalid public key: crypto error"
+- **Valid-but-wrong point**: Replaced with different valid P-256 key. ECDH produces wrong shared secret, master key decryption fails with "authentication tag mismatch"
+
+Both attack vectors are caught.
+
+### Test 11: Secret ID swap (AAD binding) — PASS
+
+Swapped ciphertext/nonce between `secret-alpha` and `secret-beta`. Both fail to decrypt. The secret ID is bound into the AES-GCM AAD; cross-secret substitution is detected.
+
+### Test 12: Action substitution (AAD binding) — PASS
+
+Changed `secret-alpha`'s action from `unlock-keyring` to `run-cmd` with a malicious command. Decryption fails with "authentication tag mismatch". The action JSON is bound into the AAD, preventing an attacker from changing what happens when a secret is used.
+
+### Test 13: Version rollback (AAD binding) — PASS
+
+Changed `secret-alpha`'s version from 1 to 0. Decryption fails. Version is part of the AAD, preventing rollback attacks.
+
+### Test 14: Encryption uniqueness — PASS
+
+Encrypted the same plaintext "SameValue" twice under different secret IDs. Ciphertexts and nonces are both different, confirming random IV generation.
+
+### Test 15: Master key rotation — PASS
+
+After `rotate-master-key`:
+- `master_key_id` changed (f0ac2909 -> 57a5b168)
+- Device's `encrypted_master_key.ephemeral_pubkey` changed (new ECIES encryption)
+- All secret ciphertexts changed (re-encrypted with new key)
+- Both secrets still decrypt to original values
+
+### Test 16: Old ciphertext after rotation — PASS
+
+Spliced pre-rotation ciphertext into post-rotation vault. Decryption fails with "authentication tag mismatch". Old ciphertext is incompatible with new master key.
+
+### Test 17: Master key uniqueness — PASS
+
+Four separate `init` runs produced four different master_key_ids: `dcae481c`, `7f1b1ada`, `1d5df62e`, `f0ac2909`.
+
+---
+
+## Phase 5: Vault Integrity
+
+### Test 18: File permissions — PASS
+
+vault.json has permissions `600` (owner read/write only).
+
+### Test 19: Directory permissions — PASS
+
+Vault directory created with permissions `700` (owner only).
+
+### Test 20: Atomic write — PASS
+
+No `.tmp` files found after operations. Write-fsync-rename pattern ensures atomicity.
+
+### Test 21: Corrupt JSON — PASS
+
+File containing `not valid json {{{` rejected with "JSON error" message.
+
+### Test 22: Wrong version — PASS
+
+Vault with `"version": 99` rejected with "Unsupported vault version: 99 (expected 1)".
 
 ---
