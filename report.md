@@ -33,14 +33,14 @@
 | 20 | Vault | Atomic write (no partial writes) | PASS |
 | 21 | Vault | Corrupt JSON rejected | PASS |
 | 22 | Vault | Wrong version rejected | PASS |
-| 23 | Edge | Empty secret value | |
-| 24 | Edge | Large secret (64 KB) | |
-| 25 | Edge | Special characters in secret ID | |
-| 26 | Edge | Unicode in description/secret | |
-| 27 | Edge | Multiple secrets (10+) | |
-| 28 | Edge | Device remove last device warning | |
-| 29 | Edge | Nonexistent vault path | |
-| 30 | Edge | Re-init same slot overwrites key | |
+| 23 | Edge | Empty secret value | PASS |
+| 24 | Edge | Large secret (64 KB) | PASS |
+| 25 | Edge | Special characters in secret ID | PASS |
+| 26 | Edge | Unicode in description/secret | PASS |
+| 27 | Edge | Multiple secrets (10+) | PASS |
+| 28 | Edge | Device remove last device warning | PASS |
+| 29 | Edge | Nonexistent vault path | PASS |
+| 30 | Edge | External key regen detected | PASS |
 
 ---
 
@@ -181,5 +181,41 @@ File containing `not valid json {{{` rejected with "JSON error" message.
 ### Test 22: Wrong version — PASS
 
 Vault with `"version": 99` rejected with "Unsupported vault version: 99 (expected 1)".
+
+---
+
+## Phase 6: Edge Cases
+
+### Test 23: Empty secret value — PASS
+
+Empty string stored and retrieved correctly. Zero-length ciphertext round-trips through AES-256-GCM.
+
+### Test 24: Large secret (64 KB) — PASS
+
+65,536-byte secret stored and retrieved correctly. No size limits hit.
+
+### Test 25: Special characters in secret ID — PASS
+
+All tested IDs round-trip correctly: `my.secret`, `secret/with/slashes`, `secret-with-dashes`, `s3cr3t_und3r`, `UPPERCASE`, `123numeric`.
+
+### Test 26: Unicode — PASS
+
+UTF-8 description (German umlauts) and secret value (Japanese, Chinese, emoji) stored and retrieved correctly.
+
+### Test 27: Multiple secrets — PASS
+
+21 secrets in a single vault. Random access retrieval works for all tested indices (1, 5, 10).
+
+### Test 28: Device remove last device — PASS
+
+Warning message displayed: "This is the last enrolled device. Removing it will make the vault permanently unrecoverable!" Typing anything other than "yes" cancels the removal.
+
+### Test 29: Nonexistent vault path — PASS
+
+Both `secret list` and `piv test` fail with "Vault not found at <path>".
+
+### Test 30: External key regeneration — PASS
+
+After regenerating the PIV key externally via `ykman`, the old vault detects the change: "fingerprint mismatch (slot key changed since enrollment)". ECDH is not even attempted.
 
 ---
