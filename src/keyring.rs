@@ -27,7 +27,7 @@ pub fn unlock_keyring(password: &[u8], collection: &str) -> KeyringUnlockResult 
         .arg("--unlock")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null()) // Don't pipe stderr to avoid deadlock
         .spawn()
     {
         Ok(c) => c,
@@ -38,6 +38,8 @@ pub fn unlock_keyring(password: &[u8], collection: &str) -> KeyringUnlockResult 
     if let Some(mut stdin) = child.stdin.take()
         && let Err(e) = stdin.write_all(password)
     {
+        drop(stdin);
+        let _ = child.wait(); // Reap child to avoid zombie
         return KeyringUnlockResult::Error(format!("Failed to write password: {e}"));
     }
     // stdin closed on drop

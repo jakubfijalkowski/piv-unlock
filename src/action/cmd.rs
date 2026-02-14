@@ -30,9 +30,13 @@ pub fn run_command_with_secret(
 
     // Write secret + newline to stdin
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(secret)?;
-        stdin.write_all(b"\n")?;
-        // stdin is closed when dropped
+        let write_result = stdin.write_all(secret).and_then(|_| stdin.write_all(b"\n"));
+        drop(stdin); // Close stdin before checking result
+        if let Err(e) = write_result {
+            // Reap child to avoid zombie, then propagate error
+            let _ = child.wait();
+            return Err(e);
+        }
     }
 
     let output = child.wait_with_output()?;

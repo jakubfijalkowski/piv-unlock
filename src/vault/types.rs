@@ -220,7 +220,12 @@ impl Vault {
         if let Some(parent) = path.parent()
             && let Ok(dir) = fs::File::open(parent)
         {
-            let _ = dir.sync_all();
+            dir.sync_all().map_err(|e| {
+                VaultError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("failed to fsync parent directory: {e}"),
+                ))
+            })?;
         }
 
         Ok(())

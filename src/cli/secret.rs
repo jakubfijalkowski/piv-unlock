@@ -183,9 +183,10 @@ pub fn run_get(vault_path: &Path, id: &str, piv: &PivManager, pin: Option<&[u8]>
         crypto::decrypt_secret(&master_key, id, entry.version, aj.as_deref(), &encrypted)
             .context("Failed to decrypt secret")?;
 
-    // Output to stdout (for piping)
-    let value = String::from_utf8_lossy(&decrypted);
-    println!("{value}");
+    // Output raw bytes to stdout (preserves binary secrets and supports piping)
+    use std::io::Write as _;
+    io::stdout().write_all(&decrypted)?;
+    io::stdout().write_all(b"\n")?;
 
     Ok(())
 }
@@ -377,7 +378,8 @@ pub fn run_set_action(
     entry.nonce = re_encrypted.nonce;
     entry.ciphertext = re_encrypted.ciphertext;
     entry.action = new_action.clone();
-    entry.action_order = order;
+    // Clear action_order when action is removed (order without action is meaningless)
+    entry.action_order = if new_action.is_some() { order } else { None };
     entry.modified_at = chrono::Utc::now();
 
     vault.modified_at = chrono::Utc::now();
