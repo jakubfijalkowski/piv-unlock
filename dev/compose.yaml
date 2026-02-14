@@ -21,6 +21,7 @@ services:
       - ..:/workspace
       - ${HOME}/.claude:/home/dev/.claude
       - ${HOME}/.claude.json:/home/dev/.claude.json
+      - ${HOME}/.codex:/home/dev/.codex
       - ${HOME}/.local/share/dev/piv-tokens:/home/dev/.local/share/dev/piv-tokens:ro
       - cargo-cache:/workspace/.cargo
       - /run/pcscd/pcscd.comm:/run/pcscd/pcscd.comm:ro

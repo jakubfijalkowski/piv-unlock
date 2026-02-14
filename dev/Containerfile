@@ -8,6 +8,8 @@ RUN pacman -Syu --noconfirm \
         openssh \
         yubikey-manager \
         yubico-piv-tool \
+        nodejs \
+        npm \
     && pacman -Scc --noconfirm
 
 # Container user (UID/GID 1000 for userns keep-id compatibility)
@@ -31,6 +33,9 @@ RUN rustup default stable
 
 # Claude Code (native installer, installs to ~/.local/bin/claude)
 RUN curl -fsSL https://claude.ai/install.sh | bash
+
+# Codex CLI (OpenAI)
+RUN npm config set prefix ~/.local && npm install -g @openai/codex
 
 WORKDIR /workspace
 CMD ["bash"]
