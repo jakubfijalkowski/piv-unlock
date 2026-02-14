@@ -220,8 +220,7 @@ mod tests {
 
     #[test]
     fn test_parse_init_custom_options() {
-        let cli =
-            Cli::parse_from(["piv-keyring-unlock", "init", "--pin-policy", "always"]);
+        let cli = Cli::parse_from(["piv-keyring-unlock", "init", "--pin-policy", "always"]);
         match cli.command {
             Commands::Init { pin_policy, .. } => {
                 assert!(matches!(pin_policy, PinPolicyArg::Always));
@@ -242,10 +241,7 @@ mod tests {
             "init",
         ]);
         assert!(cli.verbose);
-        assert_eq!(
-            cli.vault_path,
-            Some(PathBuf::from("/tmp/vault.json"))
-        );
+        assert_eq!(cli.vault_path, Some(PathBuf::from("/tmp/vault.json")));
         assert_eq!(cli.touch_timeout, Some(30));
     }
 

@@ -8,7 +8,10 @@ pub fn init_memory_protection() {
         // PR_SET_DUMPABLE = 4, value 0 = not dumpable
         let result = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
         if result != 0 {
-            log::warn!("Failed to set PR_SET_DUMPABLE: {}", std::io::Error::last_os_error());
+            log::warn!(
+                "Failed to set PR_SET_DUMPABLE: {}",
+                std::io::Error::last_os_error()
+            );
         } else {
             log::info!("Process memory protection enabled (PR_SET_DUMPABLE=0)");
         }

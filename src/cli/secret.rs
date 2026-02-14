@@ -35,7 +35,11 @@ pub fn run_add(
 
     // Determine version (new or update)
     let version = if let Some(existing) = vault.secrets.get(id) {
-        eprintln!("Secret '{}' already exists, updating (version {})...", id, existing.version + 1);
+        eprintln!(
+            "Secret '{}' already exists, updating (version {})...",
+            id,
+            existing.version + 1
+        );
         existing.version + 1
     } else {
         1
@@ -48,7 +52,11 @@ pub fn run_add(
         eprint!("Description: ");
         io::stderr().flush()?;
         let stdin = io::stdin();
-        stdin.lock().lines().next().unwrap_or(Ok(String::new()))?
+        stdin
+            .lock()
+            .lines()
+            .next()
+            .unwrap_or(Ok(String::new()))?
             .trim()
             .to_string()
     };
@@ -59,12 +67,19 @@ pub fn run_add(
     let stdin = io::stdin();
     let secret_value = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
 
+    // Preserve existing action for AAD binding during encryption
+    let existing_action = vault.secrets.get(id).and_then(|e| e.action.clone());
+    let existing_action_order = vault.secrets.get(id).and_then(|e| e.action_order);
+    let action_json = existing_action
+        .as_ref()
+        .map(|a| serde_json::to_string(a).expect("action serialization"));
+
     // Encrypt
     let encrypted = crypto::encrypt_secret(
         &master_key,
         id,
         version,
-        None, // No action yet
+        action_json.as_deref(),
         secret_value.as_bytes(),
     )
     .context("Failed to encrypt secret")?;
@@ -72,15 +87,17 @@ pub fn run_add(
     let now = chrono::Utc::now();
     let entry = SecretEntry {
         description: desc,
-        created_at: if version == 1 { now } else {
+        created_at: if version == 1 {
+            now
+        } else {
             vault.secrets.get(id).map(|e| e.created_at).unwrap_or(now)
         },
         modified_at: now,
         version,
         nonce: encrypted.nonce,
         ciphertext: encrypted.ciphertext,
-        action: vault.secrets.get(id).and_then(|e| e.action.clone()),
-        action_order: vault.secrets.get(id).and_then(|e| e.action_order),
+        action: existing_action,
+        action_order: existing_action_order,
     };
 
     vault.secrets.insert(id.to_string(), entry);
@@ -106,8 +123,21 @@ pub fn add_non_interactive(
         1
     };
 
-    let encrypted = crypto::encrypt_secret(master_key, id, version, None, secret_value)
-        .context("Failed to encrypt secret")?;
+    // Preserve existing action for AAD binding during encryption
+    let existing_action = vault.secrets.get(id).and_then(|e| e.action.clone());
+    let existing_action_order = vault.secrets.get(id).and_then(|e| e.action_order);
+    let action_json = existing_action
+        .as_ref()
+        .map(|a| serde_json::to_string(a).expect("action serialization"));
+
+    let encrypted = crypto::encrypt_secret(
+        master_key,
+        id,
+        version,
+        action_json.as_deref(),
+        secret_value,
+    )
+    .context("Failed to encrypt secret")?;
 
     let now = chrono::Utc::now();
     let entry = SecretEntry {
@@ -121,8 +151,8 @@ pub fn add_non_interactive(
         version,
         nonce: encrypted.nonce,
         ciphertext: encrypted.ciphertext,
-        action: vault.secrets.get(id).and_then(|e| e.action.clone()),
-        action_order: vault.secrets.get(id).and_then(|e| e.action_order),
+        action: existing_action,
+        action_order: existing_action_order,
     };
 
     vault.secrets.insert(id.to_string(), entry);
@@ -131,12 +161,7 @@ pub fn add_non_interactive(
 }
 
 /// Run the secret get command (decrypt and output)
-pub fn run_get(
-    vault_path: &Path,
-    id: &str,
-    piv: &PivManager,
-    pin: Option<&[u8]>,
-) -> Result<()> {
+pub fn run_get(vault_path: &Path, id: &str, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     let entry = vault
@@ -154,14 +179,9 @@ pub fn run_get(
     };
 
     let aj = action_json(entry);
-    let decrypted = crypto::decrypt_secret(
-        &master_key,
-        id,
-        entry.version,
-        aj.as_deref(),
-        &encrypted,
-    )
-    .context("Failed to decrypt secret")?;
+    let decrypted =
+        crypto::decrypt_secret(&master_key, id, entry.version, aj.as_deref(), &encrypted)
+            .context("Failed to decrypt secret")?;
 
     // Output to stdout (for piping)
     let value = String::from_utf8_lossy(&decrypted);
@@ -172,11 +192,7 @@ pub fn run_get(
 
 /// Non-interactive get for testing — returns the decrypted value
 #[cfg(test)]
-pub fn get_non_interactive(
-    vault: &Vault,
-    master_key: &MasterKey,
-    id: &str,
-) -> Result<Vec<u8>> {
+pub fn get_non_interactive(vault: &Vault, master_key: &MasterKey, id: &str) -> Result<Vec<u8>> {
     let entry = vault
         .secrets
         .get(id)
@@ -188,14 +204,9 @@ pub fn get_non_interactive(
     };
 
     let aj = action_json(entry);
-    let decrypted = crypto::decrypt_secret(
-        master_key,
-        id,
-        entry.version,
-        aj.as_deref(),
-        &encrypted,
-    )
-    .context("Failed to decrypt secret")?;
+    let decrypted =
+        crypto::decrypt_secret(master_key, id, entry.version, aj.as_deref(), &encrypted)
+            .context("Failed to decrypt secret")?;
 
     Ok(decrypted.to_vec())
 }
@@ -209,7 +220,10 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    println!("{:<20} {:<30} {:<8} MODIFIED", "ID", "DESCRIPTION", "VERSION");
+    println!(
+        "{:<20} {:<30} {:<8} MODIFIED",
+        "ID", "DESCRIPTION", "VERSION"
+    );
     println!("{}", "-".repeat(80));
 
     let mut ids: Vec<&String> = vault.secrets.keys().collect();
@@ -316,7 +330,10 @@ pub fn run_set_action(
             })
         }
         "none" => None,
-        _ => bail!("Unknown action type: {}. Use 'unlock-keyring', 'run-cmd', or 'none'.", action_type),
+        _ => bail!(
+            "Unknown action type: {}. Use 'unlock-keyring', 'run-cmd', or 'none'.",
+            action_type
+        ),
     };
 
     // Since action is part of AAD, we need to re-encrypt
@@ -589,8 +606,7 @@ mod tests {
         let master_key = crypto::generate_master_key();
         let mut vault = make_test_vault();
 
-        add_non_interactive(&mut vault, &master_key, "s1", "Test", b"secret-value")
-            .expect("add");
+        add_non_interactive(&mut vault, &master_key, "s1", "Test", b"secret-value").expect("add");
 
         // Set action
         set_action_non_interactive(
@@ -682,8 +698,14 @@ mod tests {
         let master_key = crypto::generate_master_key();
         let mut vault = make_test_vault();
 
-        add_non_interactive(&mut vault, &master_key, "show-test", "My Description", b"val")
-            .expect("add");
+        add_non_interactive(
+            &mut vault,
+            &master_key,
+            "show-test",
+            "My Description",
+            b"val",
+        )
+        .expect("add");
 
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("vault.json");

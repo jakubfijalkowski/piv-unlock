@@ -28,6 +28,7 @@ full repository).
 THESE ARE VERY IMPORTANT RULES:
 
 * Make sure the subagents do a very detailed review
+* Do not analyze source code at the beginning, each subagent should analyze the code themselves
 * Each subagent focuses on a specific angle as defined by its agent prompt
 * Don't assume a finding is always right, always check
 * DO NOT CHANGE THE FUNCTIONALITIES OF THE APP, they are good

@@ -119,12 +119,14 @@ fn run_pinentry(request: &PinRequest, confirm: bool) -> Result<Zeroizing<String>
         .stderr(Stdio::null())
         .spawn()?;
 
-    let stdin = child.stdin.as_mut().ok_or_else(|| {
-        PinentryError::Protocol("Failed to open stdin to pinentry".into())
-    })?;
-    let stdout = child.stdout.take().ok_or_else(|| {
-        PinentryError::Protocol("Failed to open stdout from pinentry".into())
-    })?;
+    let stdin = child
+        .stdin
+        .as_mut()
+        .ok_or_else(|| PinentryError::Protocol("Failed to open stdin to pinentry".into()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| PinentryError::Protocol("Failed to open stdout from pinentry".into()))?;
     let mut reader = BufReader::new(stdout);
 
     // Read initial greeting (OK line)

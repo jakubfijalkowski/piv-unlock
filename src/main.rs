@@ -38,9 +38,7 @@ fn make_piv_manager(touch_timeout: Option<u64>) -> piv::PivManager {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let vault_path = cli
-        .vault_path
-        .unwrap_or_else(vault::Vault::default_path);
+    let vault_path = cli.vault_path.unwrap_or_else(vault::Vault::default_path);
     let touch_timeout = cli.touch_timeout;
 
     match cli.command {
@@ -48,31 +46,22 @@ fn run(cli: Cli) -> Result<()> {
             ref pin_policy,
             ref touch_policy,
             ref mgm_algorithm,
-        } => {
-            cli::init::run(
-                &vault_path,
-                pin_policy,
-                touch_policy,
-                mgm_algorithm,
-                cli.touch_timeout,
-            )
-        }
+        } => cli::init::run(
+            &vault_path,
+            pin_policy,
+            touch_policy,
+            mgm_algorithm,
+            cli.touch_timeout,
+        ),
         Commands::Device { subcommand } => match subcommand {
             DeviceCommands::Add { name } => {
                 let piv_mgr = make_piv_manager(touch_timeout);
                 let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
                 let pin_ref = pin.as_ref().map(|s| s.as_bytes());
-                cli::device::run_add(
-                    &vault_path,
-                    name.as_deref(),
-                    &piv_mgr,
-                    pin_ref,
-                )
+                cli::device::run_add(&vault_path, name.as_deref(), &piv_mgr, pin_ref)
             }
             DeviceCommands::List => cli::device::run_list(&vault_path),
-            DeviceCommands::Remove { serial } => {
-                cli::device::run_remove(&vault_path, serial)
-            }
+            DeviceCommands::Remove { serial } => cli::device::run_remove(&vault_path, serial),
         },
         Commands::Secret { subcommand } => {
             let piv_mgr = make_piv_manager(touch_timeout);
@@ -94,9 +83,7 @@ fn run(cli: Cli) -> Result<()> {
                     cli::secret::run_get(&vault_path, &id, &piv_mgr, pin_ref)
                 }
                 SecretCommands::List => cli::secret::run_list(&vault_path),
-                SecretCommands::Remove { id } => {
-                    cli::secret::run_remove(&vault_path, &id)
-                }
+                SecretCommands::Remove { id } => cli::secret::run_remove(&vault_path, &id),
                 SecretCommands::SetAction {
                     id,
                     action_type,
@@ -115,9 +102,7 @@ fn run(cli: Cli) -> Result<()> {
                         pin_ref,
                     )
                 }
-                SecretCommands::Show { id } => {
-                    cli::secret::run_show(&vault_path, &id)
-                }
+                SecretCommands::Show { id } => cli::secret::run_show(&vault_path, &id),
             }
         }
         Commands::Piv { subcommand } => {
@@ -137,9 +122,7 @@ fn run(cli: Cli) -> Result<()> {
                     cli::piv_cmds::run_test(&vault_path, &piv_mgr, pin_ref)
                 }
                 PivCommands::ChangePin => cli::piv_cmds::run_change_pin(&piv_mgr),
-                PivCommands::ChangeMgmKey => {
-                    cli::piv_cmds::run_change_mgm_key(&piv_mgr)
-                }
+                PivCommands::ChangeMgmKey => cli::piv_cmds::run_change_mgm_key(&piv_mgr),
             }
         }
         Commands::Unlock { dry_run } => {

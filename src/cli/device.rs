@@ -58,11 +58,7 @@ pub fn collect_pin_if_needed(
     eprint!("YubiKey PIN: ");
     io::stderr().flush()?;
     let stdin = io::stdin();
-    let line = stdin
-        .lock()
-        .lines()
-        .next()
-        .unwrap_or(Ok(String::new()))?;
+    let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
     let trimmed = line.trim().to_string();
     if trimmed.is_empty() {
         bail!("No PIN provided.");
@@ -107,7 +103,11 @@ pub fn decrypt_master_key(
 
     for (yk_info, enrolled_device) in &candidates {
         let serial_u32 = u32::from(yk_info.serial);
-        log::info!("Trying device '{}' (serial {})", enrolled_device.name, serial_u32);
+        log::info!(
+            "Trying device '{}' (serial {})",
+            enrolled_device.name,
+            serial_u32
+        );
 
         // Check fingerprint match if device has a key in slot
         if let Some(ref pk) = yk_info.public_key {
@@ -124,15 +124,19 @@ pub fn decrypt_master_key(
         }
 
         // Attempt ECDH and decryption
-        let ephemeral_pk = match crypto::parse_ephemeral_pubkey(&enrolled_device.encrypted_master_key) {
-            Ok(pk) => pk,
-            Err(e) => {
-                let msg = format!("serial {}: failed to parse ephemeral key: {}", serial_u32, e);
-                log::warn!("{}", msg);
-                failures.push(msg);
-                continue;
-            }
-        };
+        let ephemeral_pk =
+            match crypto::parse_ephemeral_pubkey(&enrolled_device.encrypted_master_key) {
+                Ok(pk) => pk,
+                Err(e) => {
+                    let msg = format!(
+                        "serial {}: failed to parse ephemeral key: {}",
+                        serial_u32, e
+                    );
+                    log::warn!("{}", msg);
+                    failures.push(msg);
+                    continue;
+                }
+            };
 
         let mut yubikey = match piv.open(yk_info.serial) {
             Ok(yk) => yk,
@@ -154,9 +158,15 @@ pub fn decrypt_master_key(
             }
         };
 
-        match crypto::decrypt_with_shared_secret(&enrolled_device.encrypted_master_key, &shared_secret) {
+        match crypto::decrypt_with_shared_secret(
+            &enrolled_device.encrypted_master_key,
+            &shared_secret,
+        ) {
             Ok(master_key) => {
-                log::info!("Successfully decrypted master key with device serial {}", serial_u32);
+                log::info!(
+                    "Successfully decrypted master key with device serial {}",
+                    serial_u32
+                );
                 return Ok(master_key);
             }
             Err(e) => {
@@ -184,8 +194,7 @@ pub fn run_add(
     pin: Option<&[u8]>,
 ) -> Result<()> {
     // 1. Load vault
-    let mut vault = Vault::load_from(vault_path)
-        .context("Failed to load vault")?;
+    let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     // 2. Decrypt master key using an existing enrolled device
     eprintln!("Decrypting master key using enrolled device...");
@@ -267,9 +276,7 @@ pub fn run_add(
         encrypted_master_key: encrypted,
     });
 
-    vault
-        .save_to(vault_path)
-        .context("Failed to save vault")?;
+    vault.save_to(vault_path).context("Failed to save vault")?;
 
     eprintln!(
         "Device '{}' (serial {}) enrolled successfully.",
@@ -282,8 +289,7 @@ pub fn run_add(
 
 /// Run the device list command
 pub fn run_list(vault_path: &Path) -> Result<()> {
-    let vault = Vault::load_from(vault_path)
-        .context("Failed to load vault")?;
+    let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     if vault.devices.is_empty() {
         println!("No devices enrolled.");
@@ -306,8 +312,7 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
 
 /// Run the device remove command
 pub fn run_remove(vault_path: &Path, serial: u32) -> Result<()> {
-    let mut vault = Vault::load_from(vault_path)
-        .context("Failed to load vault")?;
+    let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     if !vault.has_device(serial) {
         bail!("No device with serial {} is enrolled in the vault.", serial);
@@ -339,9 +344,7 @@ pub fn run_remove(vault_path: &Path, serial: u32) -> Result<()> {
     }
 
     let removed = vault.remove_device(serial);
-    vault
-        .save_to(vault_path)
-        .context("Failed to save vault")?;
+    vault.save_to(vault_path).context("Failed to save vault")?;
 
     if let Some(dev) = removed {
         eprintln!("Device '{}' (serial {}) removed.", dev.name, dev.serial);
@@ -357,17 +360,14 @@ pub fn run_remove(vault_path: &Path, serial: u32) -> Result<()> {
 /// Non-interactive device remove for testing
 #[cfg(test)]
 pub fn run_remove_non_interactive(vault_path: &Path, serial: u32) -> Result<()> {
-    let mut vault = Vault::load_from(vault_path)
-        .context("Failed to load vault")?;
+    let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     if !vault.has_device(serial) {
         bail!("No device with serial {} is enrolled in the vault.", serial);
     }
 
     vault.remove_device(serial);
-    vault
-        .save_to(vault_path)
-        .context("Failed to save vault")?;
+    vault.save_to(vault_path).context("Failed to save vault")?;
 
     Ok(())
 }

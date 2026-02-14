@@ -172,7 +172,7 @@ impl Vault {
     pub fn save_to(&self, path: &Path) -> Result<(), VaultError> {
         use std::fs;
         use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         // Create parent directory with mode 0700 if needed
         if let Some(parent) = path.parent()
@@ -187,16 +187,23 @@ impl Vault {
 
         // Write to temp file in the same directory
         let tmp_path = path.with_extension("json.tmp");
-        let mut file = fs::File::create(&tmp_path)?;
 
-        // Set restrictive permissions on temp file before writing sensitive data
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+        // Create temp file with restrictive permissions atomically (no race window)
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
 
         let write_result = (|| -> Result<(), VaultError> {
             file.write_all(json.as_bytes())?;
             file.sync_all()?; // fsync
             Ok(())
         })();
+
+        // Drop file handle before rename
+        drop(file);
 
         if let Err(e) = write_result {
             let _ = fs::remove_file(&tmp_path);
@@ -207,6 +214,13 @@ impl Vault {
         if let Err(e) = fs::rename(&tmp_path, path) {
             let _ = fs::remove_file(&tmp_path);
             return Err(e.into());
+        }
+
+        // Fsync parent directory to ensure the rename is durable
+        if let Some(parent) = path.parent()
+            && let Ok(dir) = fs::File::open(parent)
+        {
+            let _ = dir.sync_all();
         }
 
         Ok(())
@@ -441,7 +455,13 @@ mod tests {
 
         let result = Vault::load_from(&path);
         assert!(
-            matches!(result, Err(VaultError::UnsupportedVersion { version: 99, expected: 1 })),
+            matches!(
+                result,
+                Err(VaultError::UnsupportedVersion {
+                    version: 99,
+                    expected: 1
+                })
+            ),
             "Expected UnsupportedVersion, got: {result:?}"
         );
     }

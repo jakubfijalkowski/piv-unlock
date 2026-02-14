@@ -52,7 +52,13 @@ pub fn encrypt_secret(
     let cipher =
         Aes256Gcm::new_from_slice(&master_key[..]).map_err(|_| CryptoError::EncryptionFailed)?;
     let ciphertext = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad: &aad })
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        )
         .map_err(|_| CryptoError::EncryptionFailed)?;
 
     Ok(EncryptedSecret {
@@ -91,7 +97,13 @@ pub fn decrypt_secret(
     let cipher =
         Aes256Gcm::new_from_slice(&master_key[..]).map_err(|_| CryptoError::DecryptionFailed)?;
     let plaintext = cipher
-        .decrypt(nonce, Payload { msg: ciphertext.as_ref(), aad: &aad })
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ciphertext.as_ref(),
+                aad: &aad,
+            },
+        )
         .map_err(|_| CryptoError::DecryptionFailed)?;
 
     Ok(Zeroizing::new(plaintext))
@@ -99,8 +111,8 @@ pub fn decrypt_secret(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::util::generate_master_key;
+    use super::*;
 
     #[test]
     fn test_secret_roundtrip() {

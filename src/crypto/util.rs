@@ -1,7 +1,7 @@
 use super::error::CryptoError;
 use super::types::MasterKey;
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use elliptic_curve::sec1::ToEncodedPoint;
 use p256::PublicKey;
 use sha2::{Digest, Sha256};
@@ -14,7 +14,9 @@ use zeroize::Zeroizing;
 pub fn generate_master_key() -> MasterKey {
     use rand::rand_core::{OsRng, TryRngCore};
     let mut key = Zeroizing::new([0u8; 32]);
-    OsRng.try_fill_bytes(&mut key[..]).expect("system RNG unavailable");
+    OsRng
+        .try_fill_bytes(&mut key[..])
+        .expect("system RNG unavailable");
     key
 }
 
@@ -38,7 +40,9 @@ pub fn base64_encode(data: &[u8]) -> String {
 
 /// Decode base64 string to bytes.
 pub fn base64_decode(encoded: &str) -> Result<Vec<u8>, CryptoError> {
-    STANDARD.decode(encoded).map_err(CryptoError::Base64DecodeFailed)
+    STANDARD
+        .decode(encoded)
+        .map_err(CryptoError::Base64DecodeFailed)
 }
 
 #[cfg(test)]

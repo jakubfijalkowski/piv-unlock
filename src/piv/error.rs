@@ -1,5 +1,5 @@
-use yubikey::piv::{AlgorithmId, RetiredSlotId};
 use yubikey::Serial;
+use yubikey::piv::{AlgorithmId, RetiredSlotId};
 
 #[allow(dead_code)]
 #[derive(Debug, thiserror::Error)]

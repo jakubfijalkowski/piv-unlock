@@ -30,9 +30,8 @@ pub fn open_test_yubikey() -> YubiKey {
     });
 
     // Verify the management key is the factory default
-    let default_mgm = MgmKey::get_default(&yubikey).unwrap_or_else(|e| {
-        panic!("Failed to get default management key: {e}")
-    });
+    let default_mgm = MgmKey::get_default(&yubikey)
+        .unwrap_or_else(|e| panic!("Failed to get default management key: {e}"));
 
     yubikey.authenticate(&default_mgm).unwrap_or_else(|e| {
         panic!(

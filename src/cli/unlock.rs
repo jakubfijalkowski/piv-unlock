@@ -10,12 +10,7 @@ use crate::vault::{SecretAction, Vault};
 use super::device::decrypt_master_key;
 
 /// Run the unlock command
-pub fn run(
-    vault_path: &Path,
-    dry_run: bool,
-    piv: &PivManager,
-    pin: Option<&[u8]>,
-) -> Result<()> {
+pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     if vault.secrets.is_empty() {
@@ -92,36 +87,25 @@ pub fn run(
     eprintln!();
     eprintln!(
         "Summary: {} succeeded, {} failed, {} skipped",
-        succeeded,
-        failed,
-        summary.skipped
+        succeeded, failed, summary.skipped
     );
 
-    // Explicitly drop sensitive key material before potential process::exit
-    drop(master_key);
-
     if failed > 0 {
-        std::process::exit(1);
+        bail!("{} action(s) failed", failed);
     }
 
     Ok(())
 }
 
 /// Run the unlock-keyring convenience command
-pub fn run_unlock_keyring(
-    vault_path: &Path,
-    piv: &PivManager,
-    pin: Option<&[u8]>,
-) -> Result<()> {
+pub fn run_unlock_keyring(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     // Find secrets with unlock-keyring action, sorted by action_order
     let mut keyring_secrets: Vec<_> = vault
         .secrets
         .iter()
-        .filter(|(_, entry)| {
-            matches!(entry.action, Some(SecretAction::UnlockKeyring { .. }))
-        })
+        .filter(|(_, entry)| matches!(entry.action, Some(SecretAction::UnlockKeyring { .. })))
         .collect();
 
     if keyring_secrets.is_empty() {
@@ -151,7 +135,10 @@ pub fn run_unlock_keyring(
         _ => unreachable!(),
     };
 
-    eprintln!("Unlocking keyring collection '{}' using secret '{}'...", collection, id);
+    eprintln!(
+        "Unlocking keyring collection '{}' using secret '{}'...",
+        collection, id
+    );
 
     // Decrypt master key
     let master_key = decrypt_master_key(&vault, piv, pin)?;

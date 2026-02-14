@@ -50,11 +50,8 @@ mod tests {
 
     #[test]
     fn test_run_cmd_echo_stdin() {
-        let result = run_command_with_secret(
-            &["cat".to_string()],
-            b"test secret",
-        )
-        .expect("should succeed");
+        let result =
+            run_command_with_secret(&["cat".to_string()], b"test secret").expect("should succeed");
         assert!(result.success);
         assert_eq!(result.exit_code, Some(0));
     }
@@ -67,20 +64,14 @@ mod tests {
 
     #[test]
     fn test_run_cmd_nonexistent_command() {
-        let result = run_command_with_secret(
-            &["/nonexistent/binary/xyz123".to_string()],
-            b"test",
-        );
+        let result = run_command_with_secret(&["/nonexistent/binary/xyz123".to_string()], b"test");
         assert!(result.is_err());
     }
 
     #[test]
     fn test_run_cmd_failing_command() {
-        let result = run_command_with_secret(
-            &["false".to_string()],
-            b"test",
-        )
-        .expect("spawn should succeed");
+        let result =
+            run_command_with_secret(&["false".to_string()], b"test").expect("spawn should succeed");
         assert!(!result.success);
         assert_eq!(result.exit_code, Some(1));
     }
@@ -88,11 +79,8 @@ mod tests {
     #[test]
     fn test_run_cmd_secret_on_stdin() {
         // Use wc -c to count bytes on stdin (secret + newline)
-        let result = run_command_with_secret(
-            &["wc".to_string(), "-c".to_string()],
-            b"hello",
-        )
-        .expect("should succeed");
+        let result = run_command_with_secret(&["wc".to_string(), "-c".to_string()], b"hello")
+            .expect("should succeed");
         assert!(result.success);
     }
 }

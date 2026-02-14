@@ -1,8 +1,8 @@
 use super::error::PivError;
 use super::types::{PivConfig, SlotInfo, YubiKeyInfo};
 use elliptic_curve::sec1::ToEncodedPoint;
-use p256::ecdh::SharedSecret;
 use p256::PublicKey;
+use p256::ecdh::SharedSecret;
 use std::sync::mpsc;
 use std::time::Duration;
 use yubikey::piv::{self, AlgorithmId, SlotAlgorithmId, SlotId};
@@ -43,15 +43,15 @@ impl PivManager {
 
     /// List all connected YubiKeys with their status
     pub fn list_connected(&self) -> Result<Vec<YubiKeyInfo>, PivError> {
-        let mut readers = Context::open().map_err(|e| {
-            PivError::PcscError(format!("Failed to open PC/SC context: {e}"))
-        })?;
+        let mut readers = Context::open()
+            .map_err(|e| PivError::PcscError(format!("Failed to open PC/SC context: {e}")))?;
 
         let mut devices = Vec::new();
 
-        for reader in readers.iter().map_err(|e| {
-            PivError::PcscError(format!("Failed to enumerate readers: {e}"))
-        })? {
+        for reader in readers
+            .iter()
+            .map_err(|e| PivError::PcscError(format!("Failed to enumerate readers: {e}")))?
+        {
             // Try to open each reader as a YubiKey; skip non-YubiKey readers
             let mut yubikey = match reader.open() {
                 Ok(yk) => yk,
@@ -59,13 +59,12 @@ impl PivManager {
             };
 
             let serial = yubikey.serial();
-            let (has_key_in_slot, public_key, slot_info) =
-                match self.check_slot(&mut yubikey) {
-                    Ok(Some((pk, si))) => (true, Some(pk), Some(si)),
-                    Ok(None) => (false, None, None),
-                    // Non-fatal: if we can't read metadata, just report no key
-                    Err(_) => (false, None, None),
-                };
+            let (has_key_in_slot, public_key, slot_info) = match self.check_slot(&mut yubikey) {
+                Ok(Some((pk, si))) => (true, Some(pk), Some(si)),
+                Ok(None) => (false, None, None),
+                // Non-fatal: if we can't read metadata, just report no key
+                Err(_) => (false, None, None),
+            };
 
             devices.push(YubiKeyInfo {
                 serial,
@@ -117,8 +116,9 @@ impl PivManager {
         };
 
         let key_bytes = spki.subject_public_key.raw_bytes();
-        let public_key = PublicKey::from_sec1_bytes(key_bytes)
-            .map_err(|_| PivError::DeviceError("Failed to parse P-256 public key from slot".into()))?;
+        let public_key = PublicKey::from_sec1_bytes(key_bytes).map_err(|_| {
+            PivError::DeviceError("Failed to parse P-256 public key from slot".into())
+        })?;
 
         // Extract policies (default if not available)
         let (pin_policy, touch_policy) = metadata
@@ -161,8 +161,9 @@ impl PivManager {
 
         // Parse public key from SPKI
         let key_bytes = spki.subject_public_key.raw_bytes();
-        let public_key = PublicKey::from_sec1_bytes(key_bytes)
-            .map_err(|_| PivError::KeyGenerationFailed("Failed to parse generated public key".into()))?;
+        let public_key = PublicKey::from_sec1_bytes(key_bytes).map_err(|_| {
+            PivError::KeyGenerationFailed("Failed to parse generated public key".into())
+        })?;
 
         Ok(public_key)
     }
@@ -229,9 +230,7 @@ impl PivManager {
                     // at the end of this scope (bounded by hardware timeout).
                     Err(PivError::TouchTimeout { timeout_secs })
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    Err(PivError::EcdhFailed)
-                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(PivError::EcdhFailed),
             }
         })
     }
@@ -270,8 +269,8 @@ impl PivManager {
             return Err(PivError::EcdhFailed);
         }
 
-        let field_bytes = p256::FieldBytes::try_from(result_bytes)
-            .map_err(|_| PivError::EcdhFailed)?;
+        let field_bytes =
+            p256::FieldBytes::try_from(result_bytes).map_err(|_| PivError::EcdhFailed)?;
         Ok(SharedSecret::from(field_bytes))
     }
 
@@ -326,9 +325,7 @@ impl PivManager {
     /// - 64 hex chars (32 bytes) → AES-256
     pub fn parse_mgm_key(hex_string: &str, version: &Version) -> Result<MgmKey, PivError> {
         let bytes = decode_hex(hex_string).ok_or_else(|| {
-            PivError::DeviceError(
-                "Invalid hex string for management key".to_string()
-            )
+            PivError::DeviceError("Invalid hex string for management key".to_string())
         })?;
 
         let alg = match bytes.len() {
@@ -375,15 +372,8 @@ mod integration_tests {
     fn test_list_connected_yubikeys() {
         let manager = PivManager::new();
         let devices = manager.list_connected().expect("Failed to list devices");
-        assert!(
-            !devices.is_empty(),
-            "Expected at least 1 connected YubiKey"
-        );
-        assert_ne!(
-            devices[0].serial,
-            Serial(0),
-            "Serial should be non-zero"
-        );
+        assert!(!devices.is_empty(), "Expected at least 1 connected YubiKey");
+        assert_ne!(devices[0].serial, Serial(0), "Serial should be non-zero");
     }
 
     #[test]
@@ -426,7 +416,11 @@ mod integration_tests {
         // Verify uncompressed SEC1 point: 65 bytes starting with 0x04
         let encoded = pubkey.to_encoded_point(false);
         let bytes = encoded.as_bytes();
-        assert_eq!(bytes.len(), 65, "Uncompressed P-256 point should be 65 bytes");
+        assert_eq!(
+            bytes.len(),
+            65,
+            "Uncompressed P-256 point should be 65 bytes"
+        );
         assert_eq!(bytes[0], 0x04, "Uncompressed point should start with 0x04");
     }
 
@@ -438,9 +432,8 @@ mod integration_tests {
 
         // Create a wrong management key (non-default, with distinct 8-byte sub-keys to avoid weak-key rejection)
         let wrong_bytes: [u8; 24] = [
-            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-            0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
-            0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+            0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
         ];
         let wrong_mgm = MgmKey::from_bytes(wrong_bytes, Some(yubikey::MgmAlgorithmId::ThreeDes))
             .expect("Failed to create wrong mgm key");
@@ -476,8 +469,8 @@ mod integration_tests {
         let manager = PivManager::with_config(config);
 
         // Create ephemeral key pair
-        let ephemeral_sk = EphemeralSecret::try_from_rng(&mut OsRng)
-            .expect("Failed to generate ephemeral secret");
+        let ephemeral_sk =
+            EphemeralSecret::try_from_rng(&mut OsRng).expect("Failed to generate ephemeral secret");
         let ephemeral_pk = PublicKey::from(&ephemeral_sk);
 
         // Perform hardware ECDH (with PIN since default is PinPolicy::Once)
@@ -518,8 +511,8 @@ mod integration_tests {
             .expect("Key gen failed");
 
         // ECDH without PIN
-        let ephemeral_sk = EphemeralSecret::try_from_rng(&mut OsRng)
-            .expect("Failed to generate ephemeral secret");
+        let ephemeral_sk =
+            EphemeralSecret::try_from_rng(&mut OsRng).expect("Failed to generate ephemeral secret");
         let ephemeral_pk = PublicKey::from(&ephemeral_sk);
         let hw_shared = manager
             .ecdh(&mut yk, None, &ephemeral_pk)
@@ -538,8 +531,8 @@ mod integration_tests {
         let config = test_harness::test_piv_config();
         let manager = PivManager::with_config(config);
 
-        let ephemeral_sk = EphemeralSecret::try_from_rng(&mut OsRng)
-            .expect("Failed to generate ephemeral secret");
+        let ephemeral_sk =
+            EphemeralSecret::try_from_rng(&mut OsRng).expect("Failed to generate ephemeral secret");
         let ephemeral_pk = PublicKey::from(&ephemeral_sk);
 
         // Attempt ECDH with wrong PIN
@@ -550,11 +543,7 @@ mod integration_tests {
         );
 
         // Verify correct PIN still works (resets retry counter)
-        let result = manager.ecdh(
-            &mut yk,
-            Some(crate::piv::test_defaults::PIN),
-            &ephemeral_pk,
-        );
+        let result = manager.ecdh(&mut yk, Some(crate::piv::test_defaults::PIN), &ephemeral_pk);
         assert!(result.is_ok(), "Correct PIN should succeed after wrong PIN");
     }
 
@@ -576,8 +565,8 @@ mod integration_tests {
             .expect("Failed to change PIN");
 
         // Verify ECDH works with new PIN
-        let ephemeral_sk = EphemeralSecret::try_from_rng(&mut OsRng)
-            .expect("Failed to generate ephemeral secret");
+        let ephemeral_sk =
+            EphemeralSecret::try_from_rng(&mut OsRng).expect("Failed to generate ephemeral secret");
         let ephemeral_pk = PublicKey::from(&ephemeral_sk);
         let hw_shared = manager
             .ecdh(&mut yk, Some(new_pin), &ephemeral_pk)
@@ -642,7 +631,10 @@ mod tests {
         assert_eq!(decode_hex(""), Some(vec![]));
         assert_eq!(decode_hex("00"), Some(vec![0]));
         assert_eq!(decode_hex("ff"), Some(vec![255]));
-        assert_eq!(decode_hex("0102030405060708"), Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(
+            decode_hex("0102030405060708"),
+            Some(vec![1, 2, 3, 4, 5, 6, 7, 8])
+        );
         assert_eq!(decode_hex("AABB"), Some(vec![0xAA, 0xBB]));
     }
 

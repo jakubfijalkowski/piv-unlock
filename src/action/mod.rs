@@ -99,11 +99,7 @@ impl ActionExecutor {
     }
 
     /// Execute all configured actions in order
-    pub fn execute_all(
-        &self,
-        vault: &Vault,
-        master_key: &MasterKey,
-    ) -> UnlockSummary {
+    pub fn execute_all(&self, vault: &Vault, master_key: &MasterKey) -> UnlockSummary {
         let ordered = collect_ordered_secrets(vault);
         let skipped = vault.secrets.len() - ordered.len();
 
@@ -162,13 +158,11 @@ fn collect_ordered_secrets(vault: &Vault) -> Vec<(String, SecretAction, Option<i
         .collect();
 
     // Sort: action_order ascending (None last), then by id
-    entries.sort_by(|a, b| {
-        match (a.2, b.2) {
-            (Some(ord_a), Some(ord_b)) => ord_a.cmp(&ord_b).then_with(|| a.0.cmp(&b.0)),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.0.cmp(&b.0),
-        }
+    entries.sort_by(|a, b| match (a.2, b.2) {
+        (Some(ord_a), Some(ord_b)) => ord_a.cmp(&ord_b).then_with(|| a.0.cmp(&b.0)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.0.cmp(&b.0),
     });
 
     entries
@@ -182,13 +176,9 @@ mod tests {
     use crate::vault::{Device, SecretEntry};
     use chrono::Utc;
 
-    fn make_secret_entry(
-        action: Option<SecretAction>,
-        order: Option<i32>,
-    ) -> SecretEntry {
+    fn make_secret_entry(action: Option<SecretAction>, order: Option<i32>) -> SecretEntry {
         let mk = crypto::generate_master_key();
-        let encrypted =
-            crypto::encrypt_secret(&mk, "dummy", 1, None, b"val").expect("encrypt");
+        let encrypted = crypto::encrypt_secret(&mk, "dummy", 1, None, b"val").expect("encrypt");
         SecretEntry {
             description: "test".to_string(),
             created_at: Utc::now(),
@@ -227,17 +217,23 @@ mod tests {
         let vault = make_vault_with_secrets(vec![
             (
                 "a",
-                Some(SecretAction::RunCmd { command: vec!["true".into()] }),
+                Some(SecretAction::RunCmd {
+                    command: vec!["true".into()],
+                }),
                 Some(10),
             ),
             (
                 "b",
-                Some(SecretAction::RunCmd { command: vec!["true".into()] }),
+                Some(SecretAction::RunCmd {
+                    command: vec!["true".into()],
+                }),
                 Some(20),
             ),
             (
                 "c",
-                Some(SecretAction::RunCmd { command: vec!["true".into()] }),
+                Some(SecretAction::RunCmd {
+                    command: vec!["true".into()],
+                }),
                 Some(5),
             ),
         ]);
@@ -252,12 +248,16 @@ mod tests {
         let vault = make_vault_with_secrets(vec![
             (
                 "ordered",
-                Some(SecretAction::RunCmd { command: vec!["true".into()] }),
+                Some(SecretAction::RunCmd {
+                    command: vec!["true".into()],
+                }),
                 Some(1),
             ),
             (
                 "unordered",
-                Some(SecretAction::RunCmd { command: vec!["true".into()] }),
+                Some(SecretAction::RunCmd {
+                    command: vec!["true".into()],
+                }),
                 None,
             ),
         ]);
@@ -272,12 +272,16 @@ mod tests {
         let vault = make_vault_with_secrets(vec![
             (
                 "beta",
-                Some(SecretAction::RunCmd { command: vec!["true".into()] }),
+                Some(SecretAction::RunCmd {
+                    command: vec!["true".into()],
+                }),
                 Some(1),
             ),
             (
                 "alpha",
-                Some(SecretAction::RunCmd { command: vec!["true".into()] }),
+                Some(SecretAction::RunCmd {
+                    command: vec!["true".into()],
+                }),
                 Some(1),
             ),
         ]);
@@ -292,7 +296,9 @@ mod tests {
         let vault = make_vault_with_secrets(vec![
             (
                 "with-action",
-                Some(SecretAction::RunCmd { command: vec!["true".into()] }),
+                Some(SecretAction::RunCmd {
+                    command: vec!["true".into()],
+                }),
                 Some(1),
             ),
             ("no-action", None, None),
@@ -340,36 +346,48 @@ mod tests {
         };
 
         let enc1 = crypto::encrypt_secret(
-            &mk, "bad-cmd", 1,
+            &mk,
+            "bad-cmd",
+            1,
             Some(&serde_json::to_string(&bad_action).unwrap()),
             b"val",
-        ).expect("encrypt");
-        vault.secrets.insert("bad-cmd".to_string(), SecretEntry {
-            description: "Bad".to_string(),
-            created_at: Utc::now(),
-            modified_at: Utc::now(),
-            version: 1,
-            nonce: enc1.nonce,
-            ciphertext: enc1.ciphertext,
-            action: Some(bad_action),
-            action_order: Some(1),
-        });
+        )
+        .expect("encrypt");
+        vault.secrets.insert(
+            "bad-cmd".to_string(),
+            SecretEntry {
+                description: "Bad".to_string(),
+                created_at: Utc::now(),
+                modified_at: Utc::now(),
+                version: 1,
+                nonce: enc1.nonce,
+                ciphertext: enc1.ciphertext,
+                action: Some(bad_action),
+                action_order: Some(1),
+            },
+        );
 
         let enc2 = crypto::encrypt_secret(
-            &mk, "good-cmd", 1,
+            &mk,
+            "good-cmd",
+            1,
             Some(&serde_json::to_string(&good_action).unwrap()),
             b"val",
-        ).expect("encrypt");
-        vault.secrets.insert("good-cmd".to_string(), SecretEntry {
-            description: "Good".to_string(),
-            created_at: Utc::now(),
-            modified_at: Utc::now(),
-            version: 1,
-            nonce: enc2.nonce,
-            ciphertext: enc2.ciphertext,
-            action: Some(good_action),
-            action_order: Some(2),
-        });
+        )
+        .expect("encrypt");
+        vault.secrets.insert(
+            "good-cmd".to_string(),
+            SecretEntry {
+                description: "Good".to_string(),
+                created_at: Utc::now(),
+                modified_at: Utc::now(),
+                version: 1,
+                nonce: enc2.nonce,
+                ciphertext: enc2.ciphertext,
+                action: Some(good_action),
+                action_order: Some(2),
+            },
+        );
 
         let executor = ActionExecutor::new(false);
         let summary = executor.execute_all(&vault, &mk);

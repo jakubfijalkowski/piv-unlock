@@ -5,8 +5,8 @@ use super::util::{base64_decode, base64_encode};
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use elliptic_curve::sec1::ToEncodedPoint;
-use p256::ecdh::SharedSecret;
 use p256::PublicKey;
+use p256::ecdh::SharedSecret;
 use rand::rand_core::{OsRng, TryRngCore};
 use zeroize::Zeroizing;
 
@@ -65,8 +65,7 @@ pub fn encrypt_for_pubkey(
 /// for ECDH computation.
 pub fn parse_ephemeral_pubkey(encrypted: &EciesEncryptedData) -> Result<PublicKey, CryptoError> {
     let bytes = base64_decode(&encrypted.ephemeral_pubkey)?;
-    PublicKey::from_sec1_bytes(&bytes)
-        .map_err(|e| CryptoError::InvalidPublicKey(e.to_string()))
+    PublicKey::from_sec1_bytes(&bytes).map_err(|e| CryptoError::InvalidPublicKey(e.to_string()))
 }
 
 /// Decrypt ECIES-encrypted data using a pre-computed shared secret.
@@ -96,9 +95,11 @@ pub fn decrypt_with_shared_secret(
     // 3. Decrypt with AES-256-GCM
     let cipher =
         Aes256Gcm::new_from_slice(&aes_key[..]).map_err(|_| CryptoError::DecryptionFailed)?;
-    let plaintext = cipher
-        .decrypt(nonce, ciphertext.as_ref())
-        .map_err(|_| CryptoError::DecryptionFailed)?;
+    let plaintext = Zeroizing::new(
+        cipher
+            .decrypt(nonce, ciphertext.as_ref())
+            .map_err(|_| CryptoError::DecryptionFailed)?,
+    );
 
     // 4. Verify output is 32 bytes (master key size)
     if plaintext.len() != 32 {
@@ -169,10 +170,8 @@ mod tests {
         let ephemeral_pk = parse_ephemeral_pubkey(&encrypted).expect("parse pk failed");
 
         // Simulate YubiKey ECDH (normally done in hardware)
-        let shared_secret = p256::ecdh::diffie_hellman(
-            recipient_sk.to_nonzero_scalar(),
-            ephemeral_pk.as_affine(),
-        );
+        let shared_secret =
+            p256::ecdh::diffie_hellman(recipient_sk.to_nonzero_scalar(), ephemeral_pk.as_affine());
 
         // Decrypt
         let decrypted =
@@ -186,8 +185,8 @@ mod tests {
         let sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen failed");
         let pk = sk.public_key();
 
-        let encrypted = encrypt_for_pubkey(b"test data for 32 byte key test!!", &pk)
-            .expect("encrypt failed");
+        let encrypted =
+            encrypt_for_pubkey(b"test data for 32 byte key test!!", &pk).expect("encrypt failed");
 
         let parsed_pk = parse_ephemeral_pubkey(&encrypted).expect("parse failed");
         // Should be a valid P-256 point (different from recipient key)
@@ -209,10 +208,8 @@ mod tests {
         // Use a different key for ECDH (wrong shared secret)
         let wrong_sk = p256::SecretKey::try_from_rng(&mut OsRng).expect("keygen failed");
         let ephemeral_pk = parse_ephemeral_pubkey(&encrypted).expect("parse pk failed");
-        let wrong_shared = p256::ecdh::diffie_hellman(
-            wrong_sk.to_nonzero_scalar(),
-            ephemeral_pk.as_affine(),
-        );
+        let wrong_shared =
+            p256::ecdh::diffie_hellman(wrong_sk.to_nonzero_scalar(), ephemeral_pk.as_affine());
 
         let result = decrypt_with_shared_secret(&encrypted, &wrong_shared);
         assert!(
@@ -238,10 +235,8 @@ mod tests {
         encrypted.ciphertext = base64_encode(&ct_bytes);
 
         let ephemeral_pk = parse_ephemeral_pubkey(&encrypted).expect("parse pk");
-        let shared_secret = p256::ecdh::diffie_hellman(
-            recipient_sk.to_nonzero_scalar(),
-            ephemeral_pk.as_affine(),
-        );
+        let shared_secret =
+            p256::ecdh::diffie_hellman(recipient_sk.to_nonzero_scalar(), ephemeral_pk.as_affine());
 
         let result = decrypt_with_shared_secret(&encrypted, &shared_secret);
         assert!(matches!(result, Err(CryptoError::DecryptionFailed)));
@@ -270,9 +265,9 @@ mod tests {
 
 #[cfg(all(test, feature = "integration"))]
 mod integration_tests {
-    use super::*;
     use super::super::symmetric::{decrypt_secret, encrypt_secret};
     use super::super::util::generate_master_key;
+    use super::*;
     use crate::piv::manager::PivManager;
     use crate::piv::test_harness;
     use crate::piv::types::PivConfig;
@@ -293,11 +288,7 @@ mod integration_tests {
 
         // Hardware ECDH (requires PIN for default PinPolicy::Once)
         let shared_secret = manager
-            .ecdh(
-                &mut yk,
-                Some(crate::piv::test_defaults::PIN),
-                &ephemeral_pk,
-            )
+            .ecdh(&mut yk, Some(crate::piv::test_defaults::PIN), &ephemeral_pk)
             .expect("hardware ECDH failed");
 
         // Decrypt with the hardware-derived shared secret
@@ -320,9 +311,8 @@ mod integration_tests {
 
         // 2. Encrypt a secret with the master key
         let secret_value = b"my-gnome-keyring-password";
-        let encrypted_secret =
-            encrypt_secret(&master_key, "gnome-keyring", 1, None, secret_value)
-                .expect("encrypt secret failed");
+        let encrypted_secret = encrypt_secret(&master_key, "gnome-keyring", 1, None, secret_value)
+            .expect("encrypt secret failed");
 
         // 3. Drop the master key (simulate it not being in memory)
         drop(master_key);
@@ -330,11 +320,7 @@ mod integration_tests {
         // 4. Recover master key via hardware ECDH
         let ephemeral_pk = parse_ephemeral_pubkey(&encrypted_mk).expect("parse pk");
         let shared_secret = manager
-            .ecdh(
-                &mut yk,
-                Some(crate::piv::test_defaults::PIN),
-                &ephemeral_pk,
-            )
+            .ecdh(&mut yk, Some(crate::piv::test_defaults::PIN), &ephemeral_pk)
             .expect("ECDH failed");
         let recovered_mk =
             decrypt_with_shared_secret(&encrypted_mk, &shared_secret).expect("decrypt mk failed");
@@ -363,11 +349,7 @@ mod integration_tests {
         let wrong_pk = wrong_sk.public_key();
 
         let shared_secret = manager
-            .ecdh(
-                &mut yk,
-                Some(crate::piv::test_defaults::PIN),
-                &wrong_pk,
-            )
+            .ecdh(&mut yk, Some(crate::piv::test_defaults::PIN), &wrong_pk)
             .expect("ECDH with wrong key should still succeed at protocol level");
 
         // Decryption should fail because shared secret doesn't match
@@ -402,11 +384,7 @@ mod integration_tests {
         let pk = sk.public_key();
 
         // ECDH on empty slot should fail
-        let result = manager.ecdh(
-            &mut yk,
-            Some(crate::piv::test_defaults::PIN),
-            &pk,
-        );
+        let result = manager.ecdh(&mut yk, Some(crate::piv::test_defaults::PIN), &pk);
         assert!(result.is_err(), "ECDH on empty slot should fail");
     }
 }

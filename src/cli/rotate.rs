@@ -11,11 +11,7 @@ use crate::vault::{Vault, generate_master_key_id};
 use super::device::decrypt_master_key;
 
 /// Run the rotate-master-key command
-pub fn run(
-    vault_path: &Path,
-    piv: &PivManager,
-    pin: Option<&[u8]>,
-) -> Result<()> {
+pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     // 1. Decrypt current master key
@@ -77,7 +73,10 @@ pub fn run(
     }
 
     // 5. Re-encrypt master key for each enrolled device
-    eprintln!("Re-encrypting master key for {} devices...", vault.devices.len());
+    eprintln!(
+        "Re-encrypting master key for {} devices...",
+        vault.devices.len()
+    );
     let connected = piv
         .list_connected()
         .context("Failed to list connected YubiKeys")?;
@@ -105,13 +104,13 @@ pub fn run(
 
                 let encrypted = crypto::encrypt_for_pubkey(new_master_key.as_ref(), pubkey)
                     .with_context(|| {
-                        format!(
-                            "Failed to encrypt master key for device '{}'",
-                            device.name
-                        )
+                        format!("Failed to encrypt master key for device '{}'", device.name)
                     })?;
                 device.encrypted_master_key = encrypted;
-                eprintln!("  Updated device '{}' (serial {})", device.name, device.serial);
+                eprintln!(
+                    "  Updated device '{}' (serial {})",
+                    device.name, device.serial
+                );
             }
             None => {
                 eprintln!(
@@ -137,9 +136,7 @@ pub fn run(
     vault.modified_at = chrono::Utc::now();
 
     // 7. Save
-    vault
-        .save_to(vault_path)
-        .context("Failed to save vault")?;
+    vault.save_to(vault_path).context("Failed to save vault")?;
 
     eprintln!("Master key rotation complete.");
     Ok(())
@@ -236,10 +233,8 @@ mod tests {
         let mut vault = make_test_vault();
 
         // Add 2 secrets
-        add_non_interactive(&mut vault, &old_key, "s1", "Secret 1", b"value-one")
-            .expect("add s1");
-        add_non_interactive(&mut vault, &old_key, "s2", "Secret 2", b"value-two")
-            .expect("add s2");
+        add_non_interactive(&mut vault, &old_key, "s1", "Secret 1", b"value-one").expect("add s1");
+        add_non_interactive(&mut vault, &old_key, "s2", "Secret 2", b"value-two").expect("add s2");
 
         let old_key_id = vault.master_key_id.clone();
 

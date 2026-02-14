@@ -50,11 +50,7 @@ pub fn run_status(vault_path: Option<&Path>, piv: &PivManager) -> Result<()> {
 }
 
 /// Run the piv test command
-pub fn run_test(
-    vault_path: &Path,
-    piv: &PivManager,
-    pin: Option<&[u8]>,
-) -> Result<()> {
+pub fn run_test(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     eprintln!("Testing decryption with enrolled YubiKey...");
@@ -96,8 +92,12 @@ pub fn run_change_pin(piv: &PivManager) -> Result<()> {
     let new_pin = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
 
     let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
-    piv.change_pin(&mut yubikey, old_pin.trim().as_bytes(), new_pin.trim().as_bytes())
-        .context("Failed to change PIN")?;
+    piv.change_pin(
+        &mut yubikey,
+        old_pin.trim().as_bytes(),
+        new_pin.trim().as_bytes(),
+    )
+    .context("Failed to change PIN")?;
 
     eprintln!("PIN changed successfully.");
     Ok(())
@@ -124,8 +124,7 @@ pub fn run_change_mgm_key(piv: &PivManager) -> Result<()> {
     let current = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
 
     let current_key = if current.trim().is_empty() {
-        PivManager::get_default_mgm_key(&yubikey)
-            .context("Failed to get default management key")?
+        PivManager::get_default_mgm_key(&yubikey).context("Failed to get default management key")?
     } else {
         PivManager::parse_mgm_key(current.trim(), &yubikey.version())
             .context("Invalid current management key")?

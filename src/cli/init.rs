@@ -45,10 +45,7 @@ pub fn run(
 
     // 3. Select device (if multiple, prompt)
     let selected_idx = if devices.len() == 1 {
-        eprintln!(
-            "Found YubiKey with serial {}",
-            u32::from(devices[0].serial)
-        );
+        eprintln!("Found YubiKey with serial {}", u32::from(devices[0].serial));
         0
     } else {
         eprintln!("Multiple YubiKeys detected:");
@@ -59,15 +56,8 @@ pub fn run(
         io::stderr().flush()?;
 
         let stdin = io::stdin();
-        let line = stdin
-            .lock()
-            .lines()
-            .next()
-            .unwrap_or(Ok(String::new()))?;
-        let choice: usize = line
-            .trim()
-            .parse()
-            .context("Invalid selection")?;
+        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+        let choice: usize = line.trim().parse().context("Invalid selection")?;
 
         if choice < 1 || choice > devices.len() {
             bail!("Selection out of range");
@@ -86,9 +76,7 @@ pub fn run(
         // Slot is empty — generate a key
         eprintln!("No key found in slot. Generating a new ECC P-256 key...");
 
-        let mut yubikey = piv
-            .open(serial)
-            .context("Failed to open YubiKey")?;
+        let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
 
         // Use default management key
         let mgm_key = PivManager::get_default_mgm_key(&yubikey)
@@ -99,15 +87,14 @@ pub fn run(
     };
 
     // 5. Prompt for device name
-    eprint!("Enter a name for this device [YubiKey {}]: ", u32::from(serial));
+    eprint!(
+        "Enter a name for this device [YubiKey {}]: ",
+        u32::from(serial)
+    );
     io::stderr().flush()?;
 
     let stdin = io::stdin();
-    let name_line = stdin
-        .lock()
-        .lines()
-        .next()
-        .unwrap_or(Ok(String::new()))?;
+    let name_line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
     let name = name_line.trim().to_string();
     let name = if name.is_empty() {
         format!("YubiKey {}", u32::from(serial))
@@ -136,9 +123,7 @@ pub fn run(
     });
 
     // 10. Save vault
-    vault
-        .save_to(vault_path)
-        .context("Failed to save vault")?;
+    vault.save_to(vault_path).context("Failed to save vault")?;
 
     eprintln!(
         "Vault created at {} with device '{}' (serial {})",
@@ -168,11 +153,7 @@ fn to_touch_policy(arg: &TouchPolicyArg) -> yubikey::TouchPolicy {
 
 /// Non-interactive init for testing: skips all prompts
 #[cfg(all(test, feature = "integration"))]
-pub fn run_non_interactive(
-    vault_path: &Path,
-    piv: &PivManager,
-    device_name: &str,
-) -> Result<()> {
+pub fn run_non_interactive(vault_path: &Path, piv: &PivManager, device_name: &str) -> Result<()> {
     use crate::vault::Device;
 
     if vault_path.exists() {
@@ -213,9 +194,7 @@ pub fn run_non_interactive(
         encrypted_master_key: encrypted,
     });
 
-    vault
-        .save_to(vault_path)
-        .context("Failed to save vault")?;
+    vault.save_to(vault_path).context("Failed to save vault")?;
 
     Ok(())
 }
@@ -262,11 +241,6 @@ mod integration_tests {
         // Second init should fail
         let result = run_non_interactive(&vault_path, &piv, "Test Key 2");
         assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("already exists"),
-        );
+        assert!(result.unwrap_err().to_string().contains("already exists"),);
     }
 }
