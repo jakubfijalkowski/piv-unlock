@@ -326,9 +326,9 @@ impl PivManager {
     /// - 64 hex chars (32 bytes) → AES-256
     pub fn parse_mgm_key(hex_string: &str, version: &Version) -> Result<MgmKey, PivError> {
         let bytes = decode_hex(hex_string).ok_or_else(|| {
-            PivError::DeviceError(format!(
-                "Invalid hex string for management key: {hex_string:?}"
-            ))
+            PivError::DeviceError(
+                "Invalid hex string for management key".to_string()
+            )
         })?;
 
         let alg = match bytes.len() {

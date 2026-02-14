@@ -38,7 +38,7 @@ pub fn run(
             let ord_a = a.1.action_order;
             let ord_b = b.1.action_order;
             match (ord_a, ord_b) {
-                (Some(a), Some(b)) => a.cmp(&b).then_with(|| a.cmp(&b)),
+                (Some(a), Some(b)) => a.cmp(&b),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
@@ -96,6 +96,9 @@ pub fn run(
         failed,
         summary.skipped
     );
+
+    // Explicitly drop sensitive key material before potential process::exit
+    drop(master_key);
 
     if failed > 0 {
         std::process::exit(1);

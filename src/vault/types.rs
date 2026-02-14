@@ -188,14 +188,26 @@ impl Vault {
         // Write to temp file in the same directory
         let tmp_path = path.with_extension("json.tmp");
         let mut file = fs::File::create(&tmp_path)?;
-        file.write_all(json.as_bytes())?;
-        file.sync_all()?; // fsync
+
+        // Set restrictive permissions on temp file before writing sensitive data
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+
+        let write_result = (|| -> Result<(), VaultError> {
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?; // fsync
+            Ok(())
+        })();
+
+        if let Err(e) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
 
         // Atomic rename
-        fs::rename(&tmp_path, path)?;
-
-        // Set file permissions to 0600
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e.into());
+        }
 
         Ok(())
     }
