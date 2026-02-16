@@ -78,9 +78,8 @@ pub fn run(
 
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
 
-        // Use default management key
-        let mgm_key = PivManager::get_default_mgm_key(&yubikey)
-            .context("Failed to get default management key")?;
+        let mgm_key = super::device::collect_mgm_key(&yubikey)
+            .context("Failed to collect management key")?;
 
         piv.generate_key(&mut yubikey, &mgm_key, pp, tp)
             .context("Failed to generate key")?

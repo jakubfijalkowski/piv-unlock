@@ -67,6 +67,62 @@ pub fn collect_pin_if_needed(
     Ok(Some(Zeroizing::new(trimmed)))
 }
 
+/// Collect management key from stdin as hex input.
+///
+/// In TTY mode: prompt on stderr with hidden input.
+/// In pipe mode: read a line from stdin.
+pub fn collect_mgm_key(
+    yubikey: &yubikey::YubiKey,
+) -> Result<yubikey::MgmKey> {
+    let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
+
+    eprint!("Enter management key (hex): ");
+    io::stderr().flush()?;
+
+    let line = if is_tty {
+        read_line_hidden()?
+    } else {
+        let stdin = io::stdin();
+        stdin.lock().lines().next().unwrap_or(Ok(String::new()))?
+    };
+
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        bail!("Management key is required. No default is used.");
+    }
+
+    PivManager::parse_mgm_key(trimmed, &yubikey.version())
+        .context("Invalid management key")
+}
+
+/// Read a line from stdin with echo disabled (for TTY input).
+fn read_line_hidden() -> Result<String> {
+    use std::mem::MaybeUninit;
+
+    unsafe {
+        let mut old_termios = MaybeUninit::zeroed().assume_init();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut old_termios) != 0 {
+            // Fallback to regular read if tcgetattr fails
+            let stdin = io::stdin();
+            let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+            eprintln!();
+            return Ok(line);
+        }
+
+        let mut new_termios = old_termios;
+        new_termios.c_lflag &= !libc::ECHO;
+        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &new_termios);
+
+        let stdin = io::stdin();
+        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+
+        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &old_termios);
+        eprintln!(); // newline after hidden input
+
+        Ok(line)
+    }
+}
+
 /// Decrypt the master key using any connected enrolled device.
 ///
 /// Tries all connected YubiKeys that match enrolled devices (in vault
@@ -238,8 +294,8 @@ pub fn run_add(
     } else {
         eprintln!("No key found in slot. Generating a new ECC P-256 key...");
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
-        let mgm_key = PivManager::get_default_mgm_key(&yubikey)
-            .context("Failed to get default management key")?;
+        let mgm_key = collect_mgm_key(&yubikey)
+            .context("Failed to collect management key")?;
         let pp = to_pin_policy(pin_policy);
         let tp = to_touch_policy(touch_policy);
         piv.generate_key(&mut yubikey, &mgm_key, pp, tp)

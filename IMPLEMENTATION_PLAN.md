@@ -457,7 +457,7 @@ Make PIN/touch policy mandatory CLI flags (no defaults), collect management keys
 
 **Testing:** `cargo test` passes. CLI parsing tests verify that `init` and `device add` fail without mandatory policy flags.
 
-### [ ] Task 10.3: Add management key stdin collection; update init and device add
+### [x] Task 10.3: Add management key stdin collection; update init and device add
 
 **What to change:**
 
