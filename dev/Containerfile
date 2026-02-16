@@ -8,6 +8,7 @@ RUN pacman -Syu --noconfirm \
         openssh \
         yubikey-manager \
         yubico-piv-tool \
+        neovim \
         nodejs \
         npm \
     && pacman -Scc --noconfirm
