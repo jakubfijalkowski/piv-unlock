@@ -532,7 +532,7 @@ Make PIN/touch policy mandatory CLI flags (no defaults), collect management keys
 
 Update integration tests, documentation, and cross-references for the simplified model.
 
-### [ ] Task 11.1: Update integration tests for new model
+### [x] Task 11.1: Update integration tests for new model
 
 **What to change:**
 

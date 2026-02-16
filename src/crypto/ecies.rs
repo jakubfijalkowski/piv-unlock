@@ -366,8 +366,6 @@ mod integration_tests {
         // Point at R19 which should be empty
         let config = PivConfig {
             slot: yubikey::piv::RetiredSlotId::R19,
-            pin_policy: yubikey::PinPolicy::Once,
-            touch_policy: yubikey::TouchPolicy::Never,
             touch_timeout_secs: 15,
         };
         let manager = PivManager::with_config(config);
