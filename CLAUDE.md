@@ -43,13 +43,12 @@ The codebase is a single Rust binary crate (~5,400 lines). Detailed specificatio
 src/
 ├── main.rs          Entry point, CLI dispatch, memory protection init
 ├── cli/             CLI command implementations
-│   ├── mod.rs       clap definitions (Cli, Commands, subcommands, value enums)
+│   ├── mod.rs       clap definitions (Cli, Commands, subcommands, value enums, policy converters)
 │   ├── init.rs      Vault creation with first YubiKey enrollment
-│   ├── device.rs    device add/list/remove, PIN collection helper
-│   ├── secret.rs    secret add/get/list/remove/show/set-action
-│   ├── unlock.rs    unlock (execute all actions) and unlock-keyring shortcut
-│   ├── rotate.rs    Master key rotation (re-encrypts all secrets + all device copies)
-│   └── piv_cmds.rs  piv status/test/change-pin/change-mgm-key
+│   ├── device.rs    device add/list/remove, PIN collection, mgm key collection
+│   ├── secret.rs    secret add/get/list/remove/show (secret values via stdin)
+│   ├── unlock.rs    unlock (execute all actions or single secret)
+│   └── rotate.rs    Master key rotation (re-encrypts all secrets + all device copies)
 ├── crypto/          Cryptographic operations (no hardware dependency)
 │   ├── types.rs     MasterKey, SecretValue, EciesEncryptedData, EncryptedSecret
 │   ├── ecies.rs     ECIES encrypt/decrypt (ephemeral ECDH + HKDF + AES-256-GCM)
@@ -58,21 +57,20 @@ src/
 │   ├── util.rs      Master key generation, fingerprinting, base64 helpers
 │   └── error.rs     CryptoError enum
 ├── piv/             YubiKey PIV operations
-│   ├── manager.rs   PivManager: key generation, ECDH, slot inspection, PIN/mgm-key changes
+│   ├── manager.rs   PivManager: key generation, ECDH, slot inspection, mgm-key parsing
 │   ├── types.rs     PivConfig, YubiKeyInfo, SlotInfo
 │   ├── error.rs     PivError enum (WrongPin, TouchTimeout, etc.)
 │   ├── test_defaults.rs  Factory-default PIN/PUK/mgm-key constants [integration only]
 │   └── test_harness.rs   Integration test helpers [integration only]
 ├── vault/           Vault storage
 │   ├── mod.rs       Vault I/O (load/save with atomic write + fsync + rename)
-│   ├── types.rs     Vault, Device, SecretEntry, SecretAction structs
+│   ├── types.rs     Vault, Device, SecretEntry structs
 │   └── error.rs     VaultError enum
 ├── action/          Action execution engine
 │   ├── mod.rs       ActionExecutor, ordered execution of all actions
 │   ├── cmd.rs       RunCmd: spawn process with secret on stdin
 │   └── error.rs     ActionError enum
-├── pinentry.rs      Secure PIN/secret collection via pinentry (Assuan protocol)
-├── keyring.rs       GNOME Keyring unlock via gnome-keyring-daemon --unlock
+├── pinentry.rs      Secure PIN collection via pinentry (Assuan protocol)
 ├── notify.rs        Desktop notifications via notify-send (touch prompts)
 └── memory.rs        PR_SET_DUMPABLE, mlock/munlock
 ```
@@ -93,10 +91,13 @@ src/
 
 - **Vault location:** `~/.local/share/piv-keyring-unlock/vault.json` — stores enrolled devices (with per-device encrypted master key) and encrypted secrets.
 - **YubiKey slots:** R1 for production, R20 for integration tests.
-- **Default policies:** PIN policy `Once`, touch policy `Never`.
+- **Policies:** PIN policy and touch policy are mandatory CLI flags on `init` and `device add` (no defaults).
+- **Action model:** Actions are plain command arrays (`Option<Vec<String>>`), specified via `-- cmd args` on `secret add`. No special-case action types.
 - **AAD binding:** Secret ciphertext is bound to `secret_id || version || action_json` via AES-GCM AAD — prevents swapping, rollback, and action substitution.
 - **Atomic vault writes:** write to `.tmp` → fsync → rename, with 0600 file / 0700 directory permissions.
-- **PIN entry:** All PINs and secrets collected via `pinentry` (Assuan protocol), never from stdin or CLI args.
+- **PIN entry:** PINs collected via `pinentry` (Assuan protocol) with stdin fallback.
+- **Secret values:** Collected via stdin (TTY: hidden double-entry with confirmation; pipe: read until EOF).
+- **Management keys:** Collected via stdin as hex (TTY: hidden input; pipe: read line). No factory defaults used.
 - **Memory protection:** `PR_SET_DUMPABLE=0` at startup; all sensitive types use `Zeroizing<T>`.
 
 ## Workflow

@@ -26,3 +26,15 @@ The plan specified spawning ECDH on a separate thread with a join deadline. The 
 
 The plan expected Task 9.1 (delete `SecretAction` enum) to compile with only dead-code warnings, leaving other files for subsequent tasks. In practice, removing `SecretAction` causes hard compile errors across `action/mod.rs`, `cli/secret.rs`, `cli/unlock.rs`, and `cli/rotate.rs` since they all reference the type directly. All five tasks were implemented as a single atomic change to maintain compilability.
 
+## Phase 10: Management key collection via stdin instead of factory default
+
+The original implementation used `PivManager::get_default_mgm_key()` (factory-default 3DES key) for `init` and `device add`. Phase 10 changed this to require the management key as hex input via stdin, with echo-disabled TTY prompts. The factory-default helper is retained only for integration tests.
+
+## Phase 10: Secret values collected via stdin instead of pinentry
+
+The original implementation collected secret values via the `pinentry` program (Assuan protocol with SETREPEAT for confirmation). Phase 10 replaced this with direct stdin collection: TTY mode uses echo-disabled double-entry for confirmation, pipe mode reads all bytes until EOF. The `pinentry` module is now PIN-only (`get_pin`); `get_secret` and SETREPEAT handling were removed.
+
+## Phase 10: Action model simplified from SecretAction enum to Vec<String>
+
+The original `SecretAction` tagged enum (`UnlockKeyring { collection }` / `RunCmd { command }`) was replaced with a plain `Option<Vec<String>>` command array. The `unlock-keyring` convenience command, `secret set-action` command, and `keyring.rs` module were removed. Actions are now specified as trailing args on `secret add` (after `--`). The `unlock` command accepts an optional secret ID for single-secret execution.
+

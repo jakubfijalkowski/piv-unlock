@@ -348,9 +348,15 @@ Completed (all tasks combined — see DIVERGE.md):
 
 **Testing:** `cargo test` passes. Unit tests for unlock (dry-run display), secret show, and rotate all work with `Vec<String>` action model. New test for `unlock <id>` CLI parsing.
 
-## [ ] Phase 10: Input & Policy Changes
+## [x] Phase 10: Input & Policy Changes
 
 Make PIN/touch policy mandatory CLI flags (no defaults), collect management keys via stdin (not factory defaults), collect secret values via stdin (not pinentry), and restrict pinentry to PIN-only.
+
+Completed:
+- Removed pin_policy/touch_policy from PivConfig, made them explicit generate_key() parameters
+- Made --pin-policy, --touch-policy, --mgm-algorithm mandatory on both init and device add
+- Added collect_mgm_key() helper with TTY echo-disabled input; replaced factory-default usage in init and device add
+- Changed secret value collection to stdin (TTY: hidden double-entry; pipe: read until EOF); removed pinentry::get_secret() and SETREPEAT
 
 ### [x] Task 10.1: Update PivConfig and generate_key() signature
 
@@ -528,9 +534,16 @@ Make PIN/touch policy mandatory CLI flags (no defaults), collect management keys
 
 **Testing:** `cargo test` passes. The `run_add` path no longer references pinentry for secret values. Manual test: `echo "my-secret" | piv-keyring-unlock secret add test-id --description "test"` reads from pipe.
 
-## [ ] Phase 11: Integration Tests & Cleanup
+## [x] Phase 11: Integration Tests & Cleanup
 
 Update integration tests, documentation, and cross-references for the simplified model.
+
+Completed:
+- Fixed crypto/ecies.rs integration test PivConfig (removed obsolete policy fields)
+- All integration tests compile with --features integration
+- Updated CLAUDE.md module layout, design details
+- Updated DIVERGE.md with Phase 9/10 divergences
+- Marked all phases complete in IMPLEMENTATION_PLAN.md
 
 ### [x] Task 11.1: Update integration tests for new model
 
@@ -558,7 +571,7 @@ Update integration tests, documentation, and cross-references for the simplified
 
 **Testing:** `cargo test` passes (all unit tests). `cargo test --features integration` passes with a connected YubiKey with factory-default credentials on slot R20.
 
-### [ ] Task 11.2: Update CLAUDE.md, DIVERGE.md, and IMPLEMENTATION_PLAN.md
+### [x] Task 11.2: Update CLAUDE.md, DIVERGE.md, and IMPLEMENTATION_PLAN.md
 
 **What to change:**
 
