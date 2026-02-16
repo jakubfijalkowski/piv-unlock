@@ -1,6 +1,5 @@
 pub mod device;
 pub mod init;
-pub mod piv_cmds;
 pub mod rotate;
 pub mod secret;
 pub mod unlock;
@@ -55,12 +54,6 @@ pub enum Commands {
     Secret {
         #[command(subcommand)]
         subcommand: SecretCommands,
-    },
-
-    /// PIV/YubiKey management operations
-    Piv {
-        #[command(subcommand)]
-        subcommand: PivCommands,
     },
 
     /// Decrypt and execute all configured actions
@@ -146,21 +139,6 @@ pub enum SecretCommands {
         /// Secret identifier
         id: String,
     },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum PivCommands {
-    /// Show PIV slot status for connected YubiKeys
-    Status,
-
-    /// Test YubiKey ECDH operation
-    Test,
-
-    /// Change the YubiKey PIN
-    ChangePin,
-
-    /// Change the YubiKey management key
-    ChangeMgmKey,
 }
 
 /// PIN policy options
@@ -303,14 +281,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_parse_piv_status() {
-        let cli = Cli::parse_from(["piv-keyring-unlock", "piv", "status"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Piv {
-                subcommand: PivCommands::Status,
-            }
-        ));
-    }
 }

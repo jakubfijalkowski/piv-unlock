@@ -10,7 +10,7 @@ mod vault;
 
 use anyhow::Result;
 use clap::Parser;
-use cli::{Cli, Commands, DeviceCommands, PivCommands, SecretCommands};
+use cli::{Cli, Commands, DeviceCommands, SecretCommands};
 
 fn main() {
     let cli = Cli::parse();
@@ -103,26 +103,6 @@ fn run(cli: Cli) -> Result<()> {
                     )
                 }
                 SecretCommands::Show { id } => cli::secret::run_show(&vault_path, &id),
-            }
-        }
-        Commands::Piv { subcommand } => {
-            let piv_mgr = make_piv_manager(touch_timeout);
-            match subcommand {
-                PivCommands::Status => {
-                    let vp = if vault_path.exists() {
-                        Some(vault_path.as_path())
-                    } else {
-                        None
-                    };
-                    cli::piv_cmds::run_status(vp, &piv_mgr)
-                }
-                PivCommands::Test => {
-                    let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
-                    let pin_ref = pin.as_ref().map(|s| s.as_bytes());
-                    cli::piv_cmds::run_test(&vault_path, &piv_mgr, pin_ref)
-                }
-                PivCommands::ChangePin => cli::piv_cmds::run_change_pin(&piv_mgr),
-                PivCommands::ChangeMgmKey => cli::piv_cmds::run_change_mgm_key(&piv_mgr),
             }
         }
         Commands::Unlock { dry_run } => {
