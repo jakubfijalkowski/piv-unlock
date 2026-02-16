@@ -22,3 +22,7 @@ The plan specified using `zbus = "4"` for D-Bus desktop notifications. Instead, 
 
 The plan specified spawning ECDH on a separate thread with a join deadline. The implementation uses `std::thread::scope` with `mpsc::channel` + `recv_timeout` for safety. Because scoped threads must be joined before the scope exits, the total blocking time may exceed the configured timeout if the hardware ECDH call blocks longer (bounded by hardware/PCSC transport timeouts). This is an acceptable trade-off for memory safety and correct borrow handling.
 
+## Phase 9: Tasks 9.1–9.5 combined into single pass
+
+The plan expected Task 9.1 (delete `SecretAction` enum) to compile with only dead-code warnings, leaving other files for subsequent tasks. In practice, removing `SecretAction` causes hard compile errors across `action/mod.rs`, `cli/secret.rs`, `cli/unlock.rs`, and `cli/rotate.rs` since they all reference the type directly. All five tasks were implemented as a single atomic change to maintain compilability.
+

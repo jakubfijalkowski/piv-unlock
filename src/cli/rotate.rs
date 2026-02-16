@@ -30,7 +30,8 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
         let action_json = entry
             .action
             .as_ref()
-            .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+            .filter(|cmd| !cmd.is_empty())
+            .map(|cmd| serde_json::to_string(cmd).context("Failed to serialize action for AAD"))
             .transpose()?;
 
         let plaintext = crypto::decrypt_secret(
@@ -57,7 +58,8 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
         let action_json = entry
             .action
             .as_ref()
-            .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+            .filter(|cmd| !cmd.is_empty())
+            .map(|cmd| serde_json::to_string(cmd).context("Failed to serialize action for AAD"))
             .transpose()?;
 
         let re_encrypted = crypto::encrypt_secret(
@@ -162,7 +164,8 @@ pub fn rotate_non_interactive(
         let action_json = entry
             .action
             .as_ref()
-            .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+            .filter(|cmd| !cmd.is_empty())
+            .map(|cmd| serde_json::to_string(cmd).context("Failed to serialize action for AAD"))
             .transpose()?;
 
         let plaintext = crypto::decrypt_secret(
@@ -184,7 +187,8 @@ pub fn rotate_non_interactive(
         let action_json = entry
             .action
             .as_ref()
-            .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
+            .filter(|cmd| !cmd.is_empty())
+            .map(|cmd| serde_json::to_string(cmd).context("Failed to serialize action for AAD"))
             .transpose()?;
 
         let re_encrypted = crypto::encrypt_secret(
@@ -237,8 +241,10 @@ mod tests {
         let mut vault = make_test_vault();
 
         // Add 2 secrets
-        add_non_interactive(&mut vault, &old_key, "s1", "Secret 1", b"value-one").expect("add s1");
-        add_non_interactive(&mut vault, &old_key, "s2", "Secret 2", b"value-two").expect("add s2");
+        add_non_interactive(&mut vault, &old_key, "s1", "Secret 1", b"value-one", None, None)
+            .expect("add s1");
+        add_non_interactive(&mut vault, &old_key, "s2", "Secret 2", b"value-two", None, None)
+            .expect("add s2");
 
         let old_key_id = vault.master_key_id.clone();
 
@@ -266,8 +272,10 @@ mod tests {
         let new_key = crypto::generate_master_key();
         let mut vault = make_test_vault();
 
-        add_non_interactive(&mut vault, &old_key, "s1", "V1", b"val1").expect("add v1");
-        add_non_interactive(&mut vault, &old_key, "s1", "V2", b"val2").expect("add v2");
+        add_non_interactive(&mut vault, &old_key, "s1", "V1", b"val1", None, None)
+            .expect("add v1");
+        add_non_interactive(&mut vault, &old_key, "s1", "V2", b"val2", None, None)
+            .expect("add v2");
         assert_eq!(vault.secrets["s1"].version, 2);
 
         rotate_non_interactive(&mut vault, &old_key, &new_key).expect("rotate");

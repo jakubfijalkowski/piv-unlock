@@ -109,11 +109,21 @@ Completed:
 
 **Testing:** `cargo build` compiles. `cargo test` passes — all remaining unit tests succeed. The removed test (`test_parse_piv_status`) no longer exists.
 
-## [ ] Phase 9: Simplify Action Model & Remove Dead Code
+## [x] Phase 9: Simplify Action Model & Remove Dead Code
 
 Replace the `SecretAction` tagged enum (`UnlockKeyring`/`RunCmd`) with a plain `Option<Vec<String>>` command array. Remove the `keyring` module, `unlock-keyring` command, and `secret set-action` command. This is a **vault format breaking change** — existing vault files with `SecretAction` JSON will not be loadable (acceptable since the tool is pre-release).
 
-### [ ] Task 9.1: Replace SecretAction enum with Option<Vec<String>> in vault types
+Completed (all tasks combined — see DIVERGE.md):
+- Deleted `SecretAction` enum, replaced `action: Option<SecretAction>` with `action: Option<Vec<String>>`, changed `action_order: Option<i32>` to `Option<u32>`
+- Deleted `src/keyring.rs` (82 lines), removed `mod keyring` from main.rs, removed `KeyringUnlock` from `ActionError`
+- Rewrote action executor to treat `&[String]` as command args via `run_command_with_secret()`
+- Removed `UnlockKeyring` command, `SetAction` subcommand, `run_unlock_keyring()`, `run_set_action()`
+- Updated `secret add` to accept `--action-order` and trailing `-- cmd args` for action specification
+- Updated `unlock` to accept optional `<ID>` for single-secret unlock via `run_single()`
+- Updated `secret show` and `rotate` for new action model
+- Updated vault re-exports, all tests, and CLI parsing tests
+
+### [x] Task 9.1: Replace SecretAction enum with Option<Vec<String>> in vault types
 
 **What to change:**
 
@@ -147,7 +157,7 @@ Replace the `SecretAction` tagged enum (`UnlockKeyring`/`RunCmd`) with a plain `
 
 **Testing:** `cargo build` compiles (will have dead code warnings for items referencing `SecretAction` in other files — these are addressed in subsequent tasks). `cargo test` for vault module passes.
 
-### [ ] Task 9.2: Rewrite action executor for Vec<String> model
+### [x] Task 9.2: Rewrite action executor for Vec<String> model
 
 **What to change:**
 
@@ -170,7 +180,7 @@ Replace the `SecretAction` tagged enum (`UnlockKeyring`/`RunCmd`) with a plain `
 
 **Testing:** `cargo test` for the `action` module passes. All action unit tests exercise the new `Vec<String>` model.
 
-### [ ] Task 9.3: Remove unlock-keyring and set-action CLI commands
+### [x] Task 9.3: Remove unlock-keyring and set-action CLI commands
 
 **What to change:**
 
@@ -193,7 +203,7 @@ Replace the `SecretAction` tagged enum (`UnlockKeyring`/`RunCmd`) with a plain `
 
 **Testing:** `cargo build` compiles. `cargo test` passes.
 
-### [ ] Task 9.4: Update secret add to accept action via trailing args
+### [x] Task 9.4: Update secret add to accept action via trailing args
 
 **What to change:**
 
@@ -262,7 +272,7 @@ Replace the `SecretAction` tagged enum (`UnlockKeyring`/`RunCmd`) with a plain `
 
 **Testing:** `cargo test` passes. Unit test verifies `secret add my-id --action-order 10 -- gnome-keyring-daemon --unlock` parses correctly.
 
-### [ ] Task 9.5: Update unlock, secret show, and rotate for new action model
+### [x] Task 9.5: Update unlock, secret show, and rotate for new action model
 
 **What to change:**
 

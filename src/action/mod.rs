@@ -3,7 +3,7 @@ pub mod error;
 
 use crate::crypto;
 use crate::crypto::types::{EncryptedSecret, MasterKey};
-use crate::vault::{SecretAction, Vault};
+use crate::vault::Vault;
 /// Result of executing a single action
 #[derive(Debug)]
 pub struct ActionResult {
@@ -33,18 +33,11 @@ impl ActionExecutor {
     pub fn execute_action(
         &self,
         secret_id: &str,
-        action: &SecretAction,
+        action: &[String],
         secret_value: &[u8],
     ) -> ActionResult {
         if self.dry_run {
-            let desc = match action {
-                SecretAction::UnlockKeyring { collection } => {
-                    format!("Would unlock keyring collection '{collection}'")
-                }
-                SecretAction::RunCmd { command } => {
-                    format!("Would run: {}", command.join(" "))
-                }
-            };
+            let desc = format!("Would run: {}", action.join(" "));
             return ActionResult {
                 secret_id: secret_id.to_string(),
                 success: true,
@@ -52,49 +45,26 @@ impl ActionExecutor {
             };
         }
 
-        match action {
-            SecretAction::UnlockKeyring { collection } => {
-                match crate::keyring::unlock_keyring(secret_value, collection) {
-                    crate::keyring::KeyringUnlockResult::Success => ActionResult {
-                        secret_id: secret_id.to_string(),
-                        success: true,
-                        message: format!("Unlocked keyring '{collection}'"),
-                    },
-                    crate::keyring::KeyringUnlockResult::AlreadyUnlocked => ActionResult {
-                        secret_id: secret_id.to_string(),
-                        success: true,
-                        message: format!("Keyring '{collection}' already unlocked"),
-                    },
-                    result => ActionResult {
-                        secret_id: secret_id.to_string(),
-                        success: false,
-                        message: format!("Keyring unlock failed: {result:?}"),
-                    },
-                }
-            }
-            SecretAction::RunCmd { command } => {
-                match cmd::run_command_with_secret(command, secret_value) {
-                    Ok(result) if result.success => ActionResult {
-                        secret_id: secret_id.to_string(),
-                        success: true,
-                        message: format!("Command succeeded: {}", command.join(" ")),
-                    },
-                    Ok(result) => ActionResult {
-                        secret_id: secret_id.to_string(),
-                        success: false,
-                        message: format!(
-                            "Command failed (exit {}): {}",
-                            result.exit_code.unwrap_or(-1),
-                            result.stderr.trim()
-                        ),
-                    },
-                    Err(e) => ActionResult {
-                        secret_id: secret_id.to_string(),
-                        success: false,
-                        message: format!("Failed to run command: {e}"),
-                    },
-                }
-            }
+        match cmd::run_command_with_secret(action, secret_value) {
+            Ok(result) if result.success => ActionResult {
+                secret_id: secret_id.to_string(),
+                success: true,
+                message: format!("Command succeeded: {}", action.join(" ")),
+            },
+            Ok(result) => ActionResult {
+                secret_id: secret_id.to_string(),
+                success: false,
+                message: format!(
+                    "Command failed (exit {}): {}",
+                    result.exit_code.unwrap_or(-1),
+                    result.stderr.trim()
+                ),
+            },
+            Err(e) => ActionResult {
+                secret_id: secret_id.to_string(),
+                success: false,
+                message: format!("Failed to run command: {e}"),
+            },
         }
     }
 
@@ -117,7 +87,8 @@ impl ActionExecutor {
             let action_json = match entry
                 .action
                 .as_ref()
-                .map(serde_json::to_string)
+                .filter(|cmd| !cmd.is_empty())
+                .map(|cmd| serde_json::to_string(cmd))
                 .transpose()
             {
                 Ok(json) => json,
@@ -157,14 +128,15 @@ impl ActionExecutor {
 }
 
 /// Collect secrets with actions, sorted by execution order
-fn collect_ordered_secrets(vault: &Vault) -> Vec<(String, SecretAction, Option<i32>)> {
-    let mut entries: Vec<(String, SecretAction, Option<i32>)> = vault
+fn collect_ordered_secrets(vault: &Vault) -> Vec<(String, Vec<String>, Option<u32>)> {
+    let mut entries: Vec<(String, Vec<String>, Option<u32>)> = vault
         .secrets
         .iter()
         .filter_map(|(id, entry)| {
             entry
                 .action
                 .as_ref()
+                .filter(|cmd| !cmd.is_empty())
                 .map(|action| (id.clone(), action.clone(), entry.action_order))
         })
         .collect();
@@ -188,7 +160,7 @@ mod tests {
     use crate::vault::{Device, SecretEntry};
     use chrono::Utc;
 
-    fn make_secret_entry(action: Option<SecretAction>, order: Option<i32>) -> SecretEntry {
+    fn make_secret_entry(action: Option<Vec<String>>, order: Option<u32>) -> SecretEntry {
         let mk = crypto::generate_master_key();
         let encrypted = crypto::encrypt_secret(&mk, "dummy", 1, None, b"val").expect("encrypt");
         SecretEntry {
@@ -203,7 +175,9 @@ mod tests {
         }
     }
 
-    fn make_vault_with_secrets(secrets: Vec<(&str, Option<SecretAction>, Option<i32>)>) -> Vault {
+    fn make_vault_with_secrets(
+        secrets: Vec<(&str, Option<Vec<String>>, Option<u32>)>,
+    ) -> Vault {
         let mut vault = Vault::new();
         vault.set_device(Device {
             serial: 111,
@@ -227,27 +201,9 @@ mod tests {
     #[test]
     fn test_action_ordering_by_order() {
         let vault = make_vault_with_secrets(vec![
-            (
-                "a",
-                Some(SecretAction::RunCmd {
-                    command: vec!["true".into()],
-                }),
-                Some(10),
-            ),
-            (
-                "b",
-                Some(SecretAction::RunCmd {
-                    command: vec!["true".into()],
-                }),
-                Some(20),
-            ),
-            (
-                "c",
-                Some(SecretAction::RunCmd {
-                    command: vec!["true".into()],
-                }),
-                Some(5),
-            ),
+            ("a", Some(vec!["true".into()]), Some(10)),
+            ("b", Some(vec!["true".into()]), Some(20)),
+            ("c", Some(vec!["true".into()]), Some(5)),
         ]);
 
         let ordered = collect_ordered_secrets(&vault);
@@ -258,20 +214,8 @@ mod tests {
     #[test]
     fn test_action_ordering_no_order_last() {
         let vault = make_vault_with_secrets(vec![
-            (
-                "ordered",
-                Some(SecretAction::RunCmd {
-                    command: vec!["true".into()],
-                }),
-                Some(1),
-            ),
-            (
-                "unordered",
-                Some(SecretAction::RunCmd {
-                    command: vec!["true".into()],
-                }),
-                None,
-            ),
+            ("ordered", Some(vec!["true".into()]), Some(1)),
+            ("unordered", Some(vec!["true".into()]), None),
         ]);
 
         let ordered = collect_ordered_secrets(&vault);
@@ -282,20 +226,8 @@ mod tests {
     #[test]
     fn test_action_ordering_tiebreak_by_id() {
         let vault = make_vault_with_secrets(vec![
-            (
-                "beta",
-                Some(SecretAction::RunCmd {
-                    command: vec!["true".into()],
-                }),
-                Some(1),
-            ),
-            (
-                "alpha",
-                Some(SecretAction::RunCmd {
-                    command: vec!["true".into()],
-                }),
-                Some(1),
-            ),
+            ("beta", Some(vec!["true".into()]), Some(1)),
+            ("alpha", Some(vec!["true".into()]), Some(1)),
         ]);
 
         let ordered = collect_ordered_secrets(&vault);
@@ -306,13 +238,7 @@ mod tests {
     #[test]
     fn test_secrets_without_actions_skipped() {
         let vault = make_vault_with_secrets(vec![
-            (
-                "with-action",
-                Some(SecretAction::RunCmd {
-                    command: vec!["true".into()],
-                }),
-                Some(1),
-            ),
+            ("with-action", Some(vec!["true".into()]), Some(1)),
             ("no-action", None, None),
         ]);
 
@@ -324,9 +250,7 @@ mod tests {
     #[test]
     fn test_execute_action_dry_run() {
         let executor = ActionExecutor::new(true);
-        let action = SecretAction::RunCmd {
-            command: vec!["echo".to_string(), "hello".to_string()],
-        };
+        let action = vec!["echo".to_string(), "hello".to_string()];
         let result = executor.execute_action("test-secret", &action, b"secret");
         assert!(result.success);
         assert!(result.message.contains("[dry-run]"));
@@ -350,12 +274,8 @@ mod tests {
         });
 
         // Add two secrets with actions, one will fail
-        let bad_action = SecretAction::RunCmd {
-            command: vec!["/nonexistent/binary".to_string()],
-        };
-        let good_action = SecretAction::RunCmd {
-            command: vec!["true".to_string()],
-        };
+        let bad_action: Vec<String> = vec!["/nonexistent/binary".to_string()];
+        let good_action: Vec<String> = vec!["true".to_string()];
 
         let enc1 = crypto::encrypt_secret(
             &mk,

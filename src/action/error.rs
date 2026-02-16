@@ -6,9 +6,6 @@ pub enum ActionError {
     #[error("No action configured for secret")]
     NoAction,
 
-    #[error("Keyring unlock failed: {0}")]
-    KeyringUnlock(String),
-
     #[error("Command failed: {0}")]
     CommandFailed(String),
 

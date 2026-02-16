@@ -6,16 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Action to execute during unlock for a secret
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-pub enum SecretAction {
-    /// Unlock a GNOME Keyring collection
-    UnlockKeyring { collection: String },
-    /// Run a command with the secret value
-    RunCmd { command: Vec<String> },
-}
-
 /// An encrypted secret entry in the vault
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretEntry {
@@ -31,12 +21,12 @@ pub struct SecretEntry {
     pub nonce: String,
     /// Ciphertext with auth tag, base64-encoded
     pub ciphertext: String,
-    /// Optional action to execute during unlock
+    /// Optional action command to execute during unlock
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub action: Option<SecretAction>,
+    pub action: Option<Vec<String>>,
     /// Optional ordering key for action execution (lower runs first)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub action_order: Option<i32>,
+    pub action_order: Option<u32>,
 }
 
 /// An enrolled YubiKey device
@@ -274,9 +264,10 @@ mod tests {
                         version: 1,
                         nonce: "bm9uY2U=".to_string(),
                         ciphertext: "c2VjcmV0".to_string(),
-                        action: Some(SecretAction::UnlockKeyring {
-                            collection: "login".to_string(),
-                        }),
+                        action: Some(vec![
+                            "gnome-keyring-daemon".to_string(),
+                            "--unlock".to_string(),
+                        ]),
                         action_order: Some(1),
                     },
                 ),
@@ -309,22 +300,14 @@ mod tests {
     }
 
     #[test]
-    fn test_secret_action_serialize() {
-        let keyring = SecretAction::UnlockKeyring {
-            collection: "login".to_string(),
-        };
-        let json = serde_json::to_string(&keyring).expect("serialize");
-        assert_eq!(json, r#"{"type":"unlock-keyring","collection":"login"}"#);
-
-        let cmd = SecretAction::RunCmd {
-            command: vec!["ssh-add".to_string(), "/path".to_string()],
-        };
-        let json = serde_json::to_string(&cmd).expect("serialize");
-        assert_eq!(json, r#"{"type":"run-cmd","command":["ssh-add","/path"]}"#);
+    fn test_action_serialize() {
+        let action: Vec<String> = vec!["ssh-add".to_string(), "/path".to_string()];
+        let json = serde_json::to_string(&action).expect("serialize");
+        assert_eq!(json, r#"["ssh-add","/path"]"#);
 
         // Round-trip
-        let parsed: SecretAction = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(parsed, cmd);
+        let parsed: Vec<String> = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, action);
     }
 
     #[test]
@@ -373,14 +356,15 @@ mod tests {
 
         // With action
         let entry_with_action = SecretEntry {
-            action: Some(SecretAction::UnlockKeyring {
-                collection: "login".to_string(),
-            }),
+            action: Some(vec![
+                "gnome-keyring-daemon".to_string(),
+                "--unlock".to_string(),
+            ]),
             action_order: Some(10),
             ..entry_no_action
         };
         let json = serde_json::to_string(&entry_with_action).expect("serialize");
-        assert!(json.contains("unlock-keyring"));
+        assert!(json.contains("gnome-keyring-daemon"));
         assert!(json.contains("action_order"));
     }
 

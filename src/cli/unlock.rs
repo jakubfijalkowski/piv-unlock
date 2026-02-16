@@ -5,11 +5,11 @@ use crate::action::ActionExecutor;
 use crate::crypto;
 use crate::crypto::types::EncryptedSecret;
 use crate::piv::PivManager;
-use crate::vault::{SecretAction, Vault};
+use crate::vault::Vault;
 
 use super::device::decrypt_master_key;
 
-/// Run the unlock command
+/// Run the unlock command (all actions)
 pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
@@ -27,7 +27,7 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
         let mut ordered: Vec<_> = vault
             .secrets
             .iter()
-            .filter(|(_, entry)| entry.action.is_some())
+            .filter(|(_, entry)| entry.action.as_ref().is_some_and(|cmd| !cmd.is_empty()))
             .collect();
         ordered.sort_by(|a, b| {
             let ord_a = a.1.action_order;
@@ -43,14 +43,7 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
 
         for (id, entry) in &ordered {
             if let Some(ref action) = entry.action {
-                let desc = match action {
-                    crate::vault::SecretAction::UnlockKeyring { collection } => {
-                        format!("unlock-keyring (collection: {collection})")
-                    }
-                    crate::vault::SecretAction::RunCmd { command } => {
-                        format!("run-cmd: {}", command.join(" "))
-                    }
-                };
+                let desc = format!("run: {}", action.join(" "));
                 eprintln!("  [dry-run] {id}: {desc}");
             }
         }
@@ -58,7 +51,7 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
         let no_action = vault
             .secrets
             .iter()
-            .filter(|(_, e)| e.action.is_none())
+            .filter(|(_, e)| !e.action.as_ref().is_some_and(|cmd| !cmd.is_empty()))
             .count();
         if no_action > 0 {
             eprintln!();
@@ -97,50 +90,27 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
     Ok(())
 }
 
-/// Run the unlock-keyring convenience command
-pub fn run_unlock_keyring(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
+/// Run a single secret's action by ID
+pub fn run_single(
+    vault_path: &Path,
+    id: &str,
+    piv: &PivManager,
+    pin: Option<&[u8]>,
+) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
-    // Find secrets with unlock-keyring action, sorted by action_order
-    let mut keyring_secrets: Vec<_> = vault
+    let entry = vault
         .secrets
-        .iter()
-        .filter(|(_, entry)| matches!(entry.action, Some(SecretAction::UnlockKeyring { .. })))
-        .collect();
+        .get(id)
+        .ok_or_else(|| anyhow::anyhow!("Secret '{}' not found in vault.", id))?;
 
-    if keyring_secrets.is_empty() {
-        bail!(
-            "No secret with unlock-keyring action configured. \
-             Use 'secret set-action <id> --action-type unlock-keyring' to configure one."
-        );
-    }
+    let action = entry
+        .action
+        .as_ref()
+        .filter(|cmd| !cmd.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Secret '{}' has no action configured.", id))?;
 
-    // Sort by action_order, then by id
-    keyring_secrets.sort_by(|a, b| {
-        let ord_a = a.1.action_order;
-        let ord_b = b.1.action_order;
-        match (ord_a, ord_b) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-        .then_with(|| a.0.cmp(b.0))
-    });
-
-    // Use the first one
-    let (id, entry) = keyring_secrets[0];
-    let collection = match &entry.action {
-        Some(SecretAction::UnlockKeyring { collection }) => collection.clone(),
-        _ => bail!("Internal error: expected unlock-keyring action"),
-    };
-
-    eprintln!(
-        "Unlocking keyring collection '{}' using secret '{}'...",
-        collection, id
-    );
-
-    // Decrypt master key
+    eprintln!("Decrypting master key...");
     let master_key = decrypt_master_key(&vault, piv, pin)?;
 
     // Decrypt the secret
@@ -152,8 +122,10 @@ pub fn run_unlock_keyring(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]
     let action_json = entry
         .action
         .as_ref()
-        .map(|a| serde_json::to_string(a).context("Failed to serialize action for AAD"))
-        .transpose()?;
+        .filter(|cmd| !cmd.is_empty())
+        .map(|cmd| serde_json::to_string(cmd))
+        .transpose()
+        .context("Failed to serialize action for AAD")?;
 
     let secret_value = crypto::decrypt_secret(
         &master_key,
@@ -164,18 +136,21 @@ pub fn run_unlock_keyring(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]
     )
     .context("Failed to decrypt secret")?;
 
-    // Unlock keyring
-    match crate::keyring::unlock_keyring(&secret_value, &collection) {
-        crate::keyring::KeyringUnlockResult::Success => {
-            eprintln!("Keyring '{}' unlocked successfully.", collection);
+    // Execute the action
+    match crate::action::cmd::run_command_with_secret(action, &secret_value) {
+        Ok(result) if result.success => {
+            eprintln!("Command succeeded: {}", action.join(" "));
             Ok(())
         }
-        crate::keyring::KeyringUnlockResult::AlreadyUnlocked => {
-            eprintln!("Keyring '{}' is already unlocked.", collection);
-            Ok(())
+        Ok(result) => {
+            bail!(
+                "Command failed (exit {}): {}",
+                result.exit_code.unwrap_or(-1),
+                result.stderr.trim()
+            );
         }
-        result => {
-            bail!("Keyring unlock failed: {:?}", result);
+        Err(e) => {
+            bail!("Failed to run command: {e}");
         }
     }
 }

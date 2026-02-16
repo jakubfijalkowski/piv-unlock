@@ -56,15 +56,14 @@ pub enum Commands {
         subcommand: SecretCommands,
     },
 
-    /// Decrypt and execute all configured actions
+    /// Decrypt and execute actions
     Unlock {
+        /// Secret ID to unlock (omit for all)
+        id: Option<String>,
         /// Show what would be done without executing
         #[arg(long)]
         dry_run: bool,
     },
-
-    /// Convenience shortcut for keyring unlock
-    UnlockKeyring,
 
     /// Re-encrypt all secrets with a new master key
     RotateMasterKey,
@@ -99,6 +98,14 @@ pub enum SecretCommands {
         /// Human-readable description
         #[arg(long)]
         description: Option<String>,
+
+        /// Execution order for action (lower runs first)
+        #[arg(long)]
+        action_order: Option<u32>,
+
+        /// Action command to execute during unlock (everything after --)
+        #[arg(last = true)]
+        action_cmd: Vec<String>,
     },
 
     /// Decrypt and display a secret value
@@ -114,24 +121,6 @@ pub enum SecretCommands {
     Remove {
         /// Secret identifier
         id: String,
-    },
-
-    /// Set or update the action for a secret
-    SetAction {
-        /// Secret identifier
-        id: String,
-
-        /// Action type (unlock-keyring or run-cmd)
-        #[arg(long)]
-        action_type: String,
-
-        /// Action arguments (collection name or command parts)
-        #[arg(long)]
-        args: Vec<String>,
-
-        /// Execution order (lower runs first)
-        #[arg(long)]
-        order: Option<i32>,
     },
 
     /// Show secret metadata (without decrypting)
@@ -261,10 +250,52 @@ mod tests {
         ]);
         match cli.command {
             Commands::Secret {
-                subcommand: SecretCommands::Add { id, description },
+                subcommand:
+                    SecretCommands::Add {
+                        id,
+                        description,
+                        action_order,
+                        action_cmd,
+                    },
             } => {
                 assert_eq!(id, "my-secret");
                 assert_eq!(description, Some("Test secret".to_string()));
+                assert_eq!(action_order, None);
+                assert!(action_cmd.is_empty());
+            }
+            _ => panic!("expected Secret Add command"),
+        }
+    }
+
+    #[test]
+    fn test_parse_secret_add_with_action() {
+        let cli = Cli::parse_from([
+            "piv-keyring-unlock",
+            "secret",
+            "add",
+            "my-id",
+            "--action-order",
+            "10",
+            "--",
+            "gnome-keyring-daemon",
+            "--unlock",
+        ]);
+        match cli.command {
+            Commands::Secret {
+                subcommand:
+                    SecretCommands::Add {
+                        id,
+                        action_order,
+                        action_cmd,
+                        ..
+                    },
+            } => {
+                assert_eq!(id, "my-id");
+                assert_eq!(action_order, Some(10));
+                assert_eq!(
+                    action_cmd,
+                    vec!["gnome-keyring-daemon".to_string(), "--unlock".to_string()]
+                );
             }
             _ => panic!("expected Secret Add command"),
         }
@@ -274,11 +305,23 @@ mod tests {
     fn test_parse_unlock_dry_run() {
         let cli = Cli::parse_from(["piv-keyring-unlock", "unlock", "--dry-run"]);
         match cli.command {
-            Commands::Unlock { dry_run } => {
+            Commands::Unlock { id, dry_run } => {
                 assert!(dry_run);
+                assert!(id.is_none());
             }
             _ => panic!("expected Unlock command"),
         }
     }
 
+    #[test]
+    fn test_parse_unlock_single() {
+        let cli = Cli::parse_from(["piv-keyring-unlock", "unlock", "my-secret"]);
+        match cli.command {
+            Commands::Unlock { id, dry_run } => {
+                assert_eq!(id, Some("my-secret".to_string()));
+                assert!(!dry_run);
+            }
+            _ => panic!("expected Unlock command"),
+        }
+    }
 }
