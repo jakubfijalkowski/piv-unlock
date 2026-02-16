@@ -57,7 +57,7 @@ fn run(cli: Cli) -> Result<()> {
                 name,
                 ref pin_policy,
                 ref touch_policy,
-                mgm_algorithm: _,
+                ref mgm_algorithm,
             } => {
                 let piv_mgr = make_piv_manager(touch_timeout);
                 let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
@@ -67,6 +67,7 @@ fn run(cli: Cli) -> Result<()> {
                     name.as_deref(),
                     pin_policy,
                     touch_policy,
+                    mgm_algorithm,
                     &piv_mgr,
                     pin_ref,
                 )

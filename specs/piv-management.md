@@ -371,17 +371,16 @@ The management key is collected via an interactive stdin prompt. The prompt read
 Management key (hex): ████████████████████████████████████████████████
 ```
 
-The input is not echoed. The hex string is parsed based on length:
+The input is not echoed. The hex string length is validated against the algorithm specified by the `--mgm-algorithm` CLI flag:
 
-| Hex Length | Key Length | Algorithm |
-|------------|-----------|-----------|
-| 32 chars | 16 bytes | AES-128 |
-| 48 chars | 24 bytes | 3DES or AES-192 (disambiguated by firmware) |
-| 64 chars | 32 bytes | AES-256 |
+| Algorithm (from `--mgm-algorithm`) | Expected Hex Length | Key Length |
+|-------------------------------------|---------------------|-----------|
+| `tdes` | 48 chars | 24 bytes |
+| `aes128` | 32 chars | 16 bytes |
+| `aes192` | 48 chars | 24 bytes |
+| `aes256` | 64 chars | 32 bytes |
 
-**Algorithm Detection for 48-character Keys:**
-
-Since 3DES and AES-192 both use 24-byte keys, the application determines the algorithm based on firmware version: if firmware >= 5.7.0, default to AES-192; otherwise, default to 3DES.
+There is **no automatic algorithm detection**. The user must specify the correct algorithm via `--mgm-algorithm`. This avoids ambiguity between 3DES and AES-192 (both 24-byte keys) and ensures correctness regardless of firmware version.
 
 ### Key Storage
 
@@ -600,20 +599,17 @@ The terminal echo is disabled during input. The user enters a hex-encoded manage
 
 **Input Processing:**
 
-| Hex Length | Key Length | Algorithm |
-|------------|-----------|-----------|
-| 32 chars | 16 bytes | AES-128 |
-| 48 chars | 24 bytes | 3DES or AES-192 (firmware-dependent) |
-| 64 chars | 32 bytes | AES-256 |
-| Other | Invalid | Error: re-prompt |
+| Algorithm (from `--mgm-algorithm`) | Expected Hex Length | Key Length |
+|-------------------------------------|---------------------|-----------|
+| `tdes` | 48 chars | 24 bytes |
+| `aes128` | 32 chars | 16 bytes |
+| `aes192` | 48 chars | 24 bytes |
+| `aes256` | 64 chars | 32 bytes |
+| Any | Other | Error: re-prompt |
 
 Empty input is **not accepted** — the user must provide a management key.
 
-**Algorithm Detection for 48-character Keys:**
-
-Since 3DES and AES-192 both use 24-byte keys, the application determines the algorithm based on:
-
-1. **Firmware version check**: If firmware >= 5.7.0, default to AES-192; otherwise, default to 3DES
+The algorithm is determined exclusively by the `--mgm-algorithm` CLI flag. There is no firmware-version-based heuristic or automatic detection.
 
 ### Error Handling
 
@@ -636,21 +632,9 @@ The YubiKey PIV applet locks the management key after **3 consecutive failed aut
 
 This application **does not support** PIN-protected management key mode. Only explicitly-provided management keys (via stdin prompt) are accepted.
 
-### Firmware Version Detection
+### No Automatic Algorithm Detection
 
-The application queries firmware version to:
-1. Determine the management key algorithm for 48-char hex inputs
-2. Provide appropriate user guidance
-3. Validate algorithm compatibility
-
-```rust
-let version = yubikey.version();
-let default_algorithm = if version >= Version::new(5, 7, 0) {
-    MgmAlgorithmId::Aes192
-} else {
-    MgmAlgorithmId::ThreeDes
-};
-```
+The management key algorithm is **always** specified explicitly by the user via `--mgm-algorithm`. The application does **not** infer the algorithm from firmware version or key length. This avoids the ambiguity between 3DES and AES-192 (both 24-byte keys) and ensures that users with non-default management key algorithms on older firmware are fully supported.
 
 ### API Additions
 
@@ -687,15 +671,14 @@ impl PivManager {
     /// Parse a hex-encoded management key string
     ///
     /// # Arguments
-    /// * `hex_string` - Hex-encoded key (32, 48, or 64 characters)
-    /// * `yubikey` - YubiKey for firmware version detection (for 48-char disambiguation)
+    /// * `hex_string` - Hex-encoded key (length must match algorithm)
+    /// * `algorithm` - Management key algorithm (from `--mgm-algorithm` CLI flag)
     ///
     /// # Returns
-    /// Parsed MgmKey with appropriate algorithm
+    /// Parsed MgmKey with the specified algorithm
     pub fn parse_mgm_key(
-        &self,
         hex_string: &str,
-        yubikey: &YubiKey,
+        algorithm: MgmAlgorithmId,
     ) -> Result<MgmKey, PivError>;
 }
 ```
@@ -708,7 +691,7 @@ impl PivManager {
 | Validation on hardware | Application cannot bypass device authentication |
 | Constant-time comparison | yubikey crate uses `subtle::ConstantTimeEq` for challenge verification |
 | Lock after failures | Device locks management key after 3 wrong attempts |
-| No algorithm downgrade | Key algorithm determined by key length and firmware |
+| No algorithm downgrade | Key algorithm specified explicitly by user via `--mgm-algorithm` |
 
 ## Future Considerations
 

@@ -7,7 +7,7 @@ use crate::crypto;
 use crate::crypto::types::MasterKey;
 use crate::piv::{PinPolicy, PivManager};
 use crate::vault::{Device, Vault};
-use super::{PinPolicyArg, TouchPolicyArg, to_pin_policy, to_touch_policy};
+use super::{MgmAlgorithmArg, PinPolicyArg, TouchPolicyArg, to_mgm_algorithm, to_pin_policy, to_touch_policy};
 
 /// Check if any enrolled connected device requires a PIN, and if so, collect it.
 ///
@@ -71,8 +71,12 @@ pub fn collect_pin_if_needed(
 ///
 /// In TTY mode: prompt on stderr with hidden input.
 /// In pipe mode: read a line from stdin.
+///
+/// The `algorithm` parameter determines how the hex input is parsed
+/// (expected key length and algorithm tag). It comes from the
+/// `--mgm-algorithm` CLI flag.
 pub fn collect_mgm_key(
-    yubikey: &yubikey::YubiKey,
+    algorithm: yubikey::MgmAlgorithmId,
 ) -> Result<yubikey::MgmKey> {
     let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
 
@@ -91,7 +95,7 @@ pub fn collect_mgm_key(
         bail!("Management key is required. No default is used.");
     }
 
-    PivManager::parse_mgm_key(trimmed, &yubikey.version())
+    PivManager::parse_mgm_key(trimmed, algorithm)
         .context("Invalid management key")
 }
 
@@ -249,6 +253,7 @@ pub fn run_add(
     device_name: Option<&str>,
     pin_policy: &PinPolicyArg,
     touch_policy: &TouchPolicyArg,
+    mgm_algorithm: &MgmAlgorithmArg,
     piv: &PivManager,
     pin: Option<&[u8]>,
 ) -> Result<()> {
@@ -294,7 +299,7 @@ pub fn run_add(
     } else {
         eprintln!("No key found in slot. Generating a new ECC P-256 key...");
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
-        let mgm_key = collect_mgm_key(&yubikey)
+        let mgm_key = collect_mgm_key(to_mgm_algorithm(mgm_algorithm))
             .context("Failed to collect management key")?;
         let pp = to_pin_policy(pin_policy);
         let tp = to_touch_policy(touch_policy);

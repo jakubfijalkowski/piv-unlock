@@ -38,3 +38,7 @@ The original implementation collected secret values via the `pinentry` program (
 
 The original `SecretAction` tagged enum (`UnlockKeyring { collection }` / `RunCmd { command }`) was replaced with a plain `Option<Vec<String>>` command array. The `unlock-keyring` convenience command, `secret set-action` command, and `keyring.rs` module were removed. Actions are now specified as trailing args on `secret add` (after `--`). The `unlock` command accepts an optional secret ID for single-secret execution.
 
+## F2 Fix: `--mgm-algorithm` flag used instead of firmware version heuristic
+
+The original `parse_mgm_key` inferred the management key algorithm from byte length combined with a firmware version heuristic (firmware >= 5.7 → AES-192, otherwise → 3DES for 24-byte keys). This meant the `--mgm-algorithm` CLI flag was accepted but silently ignored. Fixed by changing `parse_mgm_key` to accept an explicit `MgmAlgorithmId` (converted from the `--mgm-algorithm` flag) instead of a `Version`. The hex input length is now validated against the expected size for the specified algorithm. No automatic detection of any kind remains.
+

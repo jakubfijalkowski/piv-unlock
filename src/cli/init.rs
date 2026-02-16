@@ -6,14 +6,14 @@ use crate::crypto;
 use crate::piv::{PivConfig, PivManager};
 use crate::vault::{Device, Vault};
 
-use super::{MgmAlgorithmArg, PinPolicyArg, TouchPolicyArg, to_pin_policy, to_touch_policy};
+use super::{MgmAlgorithmArg, PinPolicyArg, TouchPolicyArg, to_mgm_algorithm, to_pin_policy, to_touch_policy};
 
 /// Run the init command
 pub fn run(
     vault_path: &Path,
     pin_policy: &PinPolicyArg,
     touch_policy: &TouchPolicyArg,
-    _mgm_algorithm: &MgmAlgorithmArg,
+    mgm_algorithm: &MgmAlgorithmArg,
     touch_timeout: Option<u64>,
 ) -> Result<()> {
     // 1. Check vault doesn't already exist
@@ -78,7 +78,7 @@ pub fn run(
 
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
 
-        let mgm_key = super::device::collect_mgm_key(&yubikey)
+        let mgm_key = super::device::collect_mgm_key(to_mgm_algorithm(mgm_algorithm))
             .context("Failed to collect management key")?;
 
         piv.generate_key(&mut yubikey, &mgm_key, pp, tp)

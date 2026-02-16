@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 use yubikey::piv::{self, AlgorithmId, SlotAlgorithmId, SlotId};
 use yubikey::reader::Context;
-use yubikey::{MgmAlgorithmId, MgmKey, Serial, Version, YubiKey};
+use yubikey::{MgmAlgorithmId, MgmKey, Serial, YubiKey};
 
 /// Minimum allowed touch timeout in seconds.
 const MIN_TOUCH_TIMEOUT: u64 = 5;
@@ -319,37 +319,38 @@ impl PivManager {
         MgmKey::get_default(yubikey).map_err(PivError::YubiKey)
     }
 
-    /// Parse a management key from a hex string
+    /// Parse a management key from a hex string with an explicit algorithm.
     ///
-    /// Algorithm is inferred from hex length:
-    /// - 32 hex chars (16 bytes) → AES-128
-    /// - 48 hex chars (24 bytes) → 3DES or AES-192 (based on firmware version)
-    /// - 64 hex chars (32 bytes) → AES-256
-    pub fn parse_mgm_key(hex_string: &str, version: &Version) -> Result<MgmKey, PivError> {
+    /// The algorithm is specified by the caller (from `--mgm-algorithm`).
+    /// The hex length must match the expected key size for the algorithm:
+    /// - 3DES / AES-192: 48 hex chars (24 bytes)
+    /// - AES-128: 32 hex chars (16 bytes)
+    /// - AES-256: 64 hex chars (32 bytes)
+    pub fn parse_mgm_key(hex_string: &str, algorithm: MgmAlgorithmId) -> Result<MgmKey, PivError> {
         let bytes = decode_hex(hex_string).ok_or_else(|| {
             PivError::DeviceError("Invalid hex string for management key".to_string())
         })?;
 
-        let alg = match bytes.len() {
-            16 => MgmAlgorithmId::Aes128,
-            24 => {
-                // Disambiguate by firmware version: 5.7+ uses AES-192, older uses 3DES
-                if version.major > 5 || (version.major == 5 && version.minor >= 7) {
-                    MgmAlgorithmId::Aes192
-                } else {
-                    MgmAlgorithmId::ThreeDes
-                }
-            }
-            32 => MgmAlgorithmId::Aes256,
-            _ => {
-                return Err(PivError::DeviceError(format!(
-                    "Invalid management key length: {} hex chars (expected 32, 48, or 64)",
-                    hex_string.len()
-                )));
-            }
+        let expected_len = match algorithm {
+            MgmAlgorithmId::Aes128 => 16,
+            MgmAlgorithmId::ThreeDes | MgmAlgorithmId::Aes192 => 24,
+            MgmAlgorithmId::Aes256 => 32,
         };
 
-        MgmKey::from_bytes(&bytes, Some(alg))
+        if bytes.len() != expected_len {
+            let alg_name = match algorithm {
+                MgmAlgorithmId::ThreeDes => "3DES",
+                MgmAlgorithmId::Aes128 => "AES-128",
+                MgmAlgorithmId::Aes192 => "AES-192",
+                MgmAlgorithmId::Aes256 => "AES-256",
+            };
+            return Err(PivError::DeviceError(format!(
+                "Management key length mismatch: got {} bytes but {alg_name} requires {expected_len} bytes",
+                bytes.len(),
+            )));
+        }
+
+        MgmKey::from_bytes(&bytes, Some(algorithm))
             .map_err(|e| PivError::DeviceError(format!("Invalid management key: {e}")))
     }
 }
@@ -661,76 +662,61 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_mgm_key_32_hex_aes128() {
-        let version = Version {
-            major: 5,
-            minor: 4,
-            patch: 0,
-        };
-        let hex = "0102030405060708090a0b0c0d0e0f10"; // 32 hex = 16 bytes = AES-128
-        let key = PivManager::parse_mgm_key(hex, &version).expect("Failed to parse AES-128 key");
+    fn test_parse_mgm_key_aes128() {
+        let hex = "0102030405060708090a0b0c0d0e0f10"; // 32 hex = 16 bytes
+        let key = PivManager::parse_mgm_key(hex, MgmAlgorithmId::Aes128)
+            .expect("Failed to parse AES-128 key");
         assert_eq!(key.algorithm_id(), MgmAlgorithmId::Aes128);
     }
 
     #[test]
-    fn test_parse_mgm_key_48_hex_3des() {
-        // Firmware <5.7: 48 hex chars → 3DES
-        let version = Version {
-            major: 5,
-            minor: 4,
-            patch: 0,
-        };
+    fn test_parse_mgm_key_3des() {
         // 3DES requires three distinct 8-byte sub-keys (weak key check)
         let hex = "a1b2c3d4e5f60718b2c3d4e5f6071829c3d4e5f607182930"; // 48 hex = 24 bytes
-        let key = PivManager::parse_mgm_key(hex, &version).expect("Failed to parse 3DES key");
+        let key = PivManager::parse_mgm_key(hex, MgmAlgorithmId::ThreeDes)
+            .expect("Failed to parse 3DES key");
         assert_eq!(key.algorithm_id(), MgmAlgorithmId::ThreeDes);
     }
 
     #[test]
-    fn test_parse_mgm_key_48_hex_aes192() {
-        // Firmware >=5.7: 48 hex chars → AES-192
-        let version = Version {
-            major: 5,
-            minor: 7,
-            patch: 0,
-        };
+    fn test_parse_mgm_key_aes192() {
         let hex = "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718"; // 48 hex = 24 bytes
-        let key = PivManager::parse_mgm_key(hex, &version).expect("Failed to parse AES-192 key");
+        let key = PivManager::parse_mgm_key(hex, MgmAlgorithmId::Aes192)
+            .expect("Failed to parse AES-192 key");
         assert_eq!(key.algorithm_id(), MgmAlgorithmId::Aes192);
     }
 
     #[test]
-    fn test_parse_mgm_key_64_hex_aes256() {
-        let version = Version {
-            major: 5,
-            minor: 4,
-            patch: 0,
-        };
+    fn test_parse_mgm_key_aes256() {
         let hex = "0102030405060708090a0b0c0d0e0f100102030405060708090a0b0c0d0e0f10"; // 64 hex = 32 bytes
-        let key = PivManager::parse_mgm_key(hex, &version).expect("Failed to parse AES-256 key");
+        let key = PivManager::parse_mgm_key(hex, MgmAlgorithmId::Aes256)
+            .expect("Failed to parse AES-256 key");
         assert_eq!(key.algorithm_id(), MgmAlgorithmId::Aes256);
     }
 
     #[test]
     fn test_parse_mgm_key_invalid_hex() {
-        let version = Version {
-            major: 5,
-            minor: 4,
-            patch: 0,
-        };
-        let result = PivManager::parse_mgm_key("not-hex", &version);
+        let result = PivManager::parse_mgm_key("not-hex", MgmAlgorithmId::ThreeDes);
         assert!(result.is_err());
     }
 
     #[test]
-    fn test_parse_mgm_key_wrong_length() {
-        let version = Version {
-            major: 5,
-            minor: 4,
-            patch: 0,
-        };
-        // 20 hex chars = 10 bytes — not a valid length
-        let result = PivManager::parse_mgm_key("0102030405060708090a", &version);
+    fn test_parse_mgm_key_wrong_length_for_algorithm() {
+        // 24-byte key but AES-256 expects 32 bytes
+        let hex = "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718";
+        let result = PivManager::parse_mgm_key(hex, MgmAlgorithmId::Aes256);
+        let err = result.err().expect("should fail");
+        assert!(
+            err.to_string().contains("length mismatch"),
+            "Error should mention length mismatch, got: {err}"
+        );
+    }
+
+    #[test]
+    fn test_parse_mgm_key_wrong_length_general() {
+        // 10 bytes — not valid for any algorithm
+        let result =
+            PivManager::parse_mgm_key("0102030405060708090a", MgmAlgorithmId::ThreeDes);
         assert!(result.is_err());
     }
 

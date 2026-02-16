@@ -185,6 +185,16 @@ pub fn to_touch_policy(arg: &TouchPolicyArg) -> yubikey::TouchPolicy {
     }
 }
 
+/// Convert CLI management key algorithm arg to yubikey MgmAlgorithmId
+pub fn to_mgm_algorithm(arg: &MgmAlgorithmArg) -> yubikey::MgmAlgorithmId {
+    match arg {
+        MgmAlgorithmArg::Tdes => yubikey::MgmAlgorithmId::ThreeDes,
+        MgmAlgorithmArg::Aes128 => yubikey::MgmAlgorithmId::Aes128,
+        MgmAlgorithmArg::Aes192 => yubikey::MgmAlgorithmId::Aes192,
+        MgmAlgorithmArg::Aes256 => yubikey::MgmAlgorithmId::Aes256,
+    }
+}
+
 /// Initialize logging based on verbosity flag
 pub fn init_logging(verbose: bool) {
     let env = env_logger::Env::default().default_filter_or(if verbose { "info" } else { "error" });
