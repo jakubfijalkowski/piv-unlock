@@ -6,10 +6,6 @@ use yubikey::{PinPolicy, Serial, TouchPolicy};
 pub struct PivConfig {
     /// Slot to use for key storage (default: R1)
     pub slot: RetiredSlotId,
-    /// PIN policy for generated keys (default: Once)
-    pub pin_policy: PinPolicy,
-    /// Touch policy for generated keys (default: Never)
-    pub touch_policy: TouchPolicy,
     /// Timeout in seconds for touch operations (default: 15)
     pub touch_timeout_secs: u64,
 }
@@ -18,8 +14,6 @@ impl Default for PivConfig {
     fn default() -> Self {
         Self {
             slot: RetiredSlotId::R1,
-            pin_policy: PinPolicy::Once,
-            touch_policy: TouchPolicy::Never,
             touch_timeout_secs: 15,
         }
     }
@@ -57,8 +51,6 @@ mod tests {
     fn test_piv_config_default() {
         let config = PivConfig::default();
         assert_eq!(config.slot, RetiredSlotId::R1);
-        assert_eq!(config.pin_policy, PinPolicy::Once);
-        assert_eq!(config.touch_policy, TouchPolicy::Never);
         assert_eq!(config.touch_timeout_secs, 15);
     }
 }

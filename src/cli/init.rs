@@ -24,10 +24,10 @@ pub fn run(
         );
     }
 
-    // Build PivConfig from CLI args
+    let pp = to_pin_policy(pin_policy);
+    let tp = to_touch_policy(touch_policy);
+
     let config = PivConfig {
-        pin_policy: to_pin_policy(pin_policy),
-        touch_policy: to_touch_policy(touch_policy),
         touch_timeout_secs: touch_timeout.unwrap_or(15),
         ..PivConfig::default()
     };
@@ -82,7 +82,7 @@ pub fn run(
         let mgm_key = PivManager::get_default_mgm_key(&yubikey)
             .context("Failed to get default management key")?;
 
-        piv.generate_key(&mut yubikey, &mgm_key)
+        piv.generate_key(&mut yubikey, &mgm_key, pp, tp)
             .context("Failed to generate key")?
     };
 
@@ -176,8 +176,13 @@ pub fn run_non_interactive(vault_path: &Path, piv: &PivManager, device_name: &st
     } else {
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
         let mgm_key = PivManager::get_default_mgm_key(&yubikey)?;
-        piv.generate_key(&mut yubikey, &mgm_key)
-            .context("Failed to generate key")?
+        piv.generate_key(
+            &mut yubikey,
+            &mgm_key,
+            yubikey::PinPolicy::Once,
+            yubikey::TouchPolicy::Never,
+        )
+        .context("Failed to generate key")?
     };
 
     let master_key = crypto::generate_master_key();

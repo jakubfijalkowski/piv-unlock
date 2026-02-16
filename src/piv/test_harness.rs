@@ -9,8 +9,6 @@ pub const TEST_SLOT: RetiredSlotId = RetiredSlotId::R20;
 pub fn test_piv_config() -> PivConfig {
     PivConfig {
         slot: TEST_SLOT,
-        pin_policy: PinPolicy::Once,
-        touch_policy: TouchPolicy::Never,
         touch_timeout_secs: 15,
     }
 }
@@ -55,7 +53,7 @@ pub fn generate_test_key() -> (YubiKey, p256::PublicKey) {
 
     let default_mgm = MgmKey::get_default(&yk).expect("Failed to get default mgm key");
     let pubkey = manager
-        .generate_key(&mut yk, &default_mgm)
+        .generate_key(&mut yk, &default_mgm, PinPolicy::Once, TouchPolicy::Never)
         .expect("Failed to generate test key");
 
     (yk, pubkey)

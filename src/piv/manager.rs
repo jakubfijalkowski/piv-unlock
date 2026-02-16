@@ -141,6 +141,8 @@ impl PivManager {
         &self,
         yubikey: &mut YubiKey,
         mgm_key: &MgmKey,
+        pin_policy: yubikey::PinPolicy,
+        touch_policy: yubikey::TouchPolicy,
     ) -> Result<PublicKey, PivError> {
         // Authenticate with management key
         yubikey.authenticate(mgm_key).map_err(|e| match e {
@@ -154,8 +156,8 @@ impl PivManager {
             yubikey,
             slot,
             AlgorithmId::EccP256,
-            self.config.pin_policy,
-            self.config.touch_policy,
+            pin_policy,
+            touch_policy,
         )
         .map_err(|e| PivError::KeyGenerationFailed(format!("{e}")))?;
 
@@ -438,7 +440,12 @@ mod integration_tests {
         let wrong_mgm = MgmKey::from_bytes(wrong_bytes, Some(yubikey::MgmAlgorithmId::ThreeDes))
             .expect("Failed to create wrong mgm key");
 
-        let result = manager.generate_key(&mut yk, &wrong_mgm);
+        let result = manager.generate_key(
+            &mut yk,
+            &wrong_mgm,
+            yubikey::PinPolicy::Once,
+            yubikey::TouchPolicy::Never,
+        );
         assert!(
             matches!(result, Err(PivError::WrongMgmKey)),
             "Expected WrongMgmKey, got: {result:?}"
@@ -499,15 +506,18 @@ mod integration_tests {
         let mut yk = test_harness::open_test_yubikey();
         let config = PivConfig {
             slot: test_harness::TEST_SLOT,
-            pin_policy: PinPolicy::Never,
-            touch_policy: yubikey::TouchPolicy::Never,
             touch_timeout_secs: 15,
         };
         let manager = PivManager::with_config(config);
 
         let default_mgm = MgmKey::get_default(&yk).expect("Failed to get default mgm key");
         let device_pubkey = manager
-            .generate_key(&mut yk, &default_mgm)
+            .generate_key(
+                &mut yk,
+                &default_mgm,
+                PinPolicy::Never,
+                yubikey::TouchPolicy::Never,
+            )
             .expect("Key gen failed");
 
         // ECDH without PIN
@@ -603,7 +613,12 @@ mod integration_tests {
 
         // Verify new key authenticates (generate_key requires auth)
         let pubkey = manager
-            .generate_key(&mut yk, &new_mgm)
+            .generate_key(
+                &mut yk,
+                &new_mgm,
+                yubikey::PinPolicy::Once,
+                yubikey::TouchPolicy::Never,
+            )
             .expect("Key gen with new mgm key failed");
         assert_eq!(
             pubkey.to_encoded_point(false).as_bytes().len(),

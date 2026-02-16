@@ -352,7 +352,7 @@ Completed (all tasks combined — see DIVERGE.md):
 
 Make PIN/touch policy mandatory CLI flags (no defaults), collect management keys via stdin (not factory defaults), collect secret values via stdin (not pinentry), and restrict pinentry to PIN-only.
 
-### [ ] Task 10.1: Update PivConfig and generate_key() signature
+### [x] Task 10.1: Update PivConfig and generate_key() signature
 
 **What to change:**
 

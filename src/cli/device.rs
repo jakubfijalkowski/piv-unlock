@@ -237,7 +237,13 @@ pub fn run_add(
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
         let mgm_key = PivManager::get_default_mgm_key(&yubikey)
             .context("Failed to get default management key")?;
-        piv.generate_key(&mut yubikey, &mgm_key)
+        // Use same policies as the existing enrolled device's slot
+        let (pp, tp) = new_info
+            .slot_info
+            .as_ref()
+            .map(|si| (si.pin_policy, si.touch_policy))
+            .unwrap_or((yubikey::PinPolicy::Once, yubikey::TouchPolicy::Never));
+        piv.generate_key(&mut yubikey, &mgm_key, pp, tp)
             .context("Failed to generate key")?
     };
 
