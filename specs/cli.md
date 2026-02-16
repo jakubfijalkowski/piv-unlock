@@ -52,24 +52,13 @@ This approach:
 
 ## Logging
 
-Logging uses the `log` crate facade with `env_logger` as the backend.
+Logging uses the `log` crate facade with `env_logger` as the backend. Configuration is handled by `ui::init_logging()` — see `ui.md` for details.
 
-**Default behavior (no flags):** Only errors are printed to stderr. No log output.
+**Default behavior (no flags):** Only errors are printed to stderr. No log output. User-facing messages go through `ui::status()` / `ui::warn()`, not through the log crate.
 
-**`--verbose` / `-v` flag:** Enables `info`-level logging to stderr. Shows operational progress (e.g., "Decrypting master key...", "Executing action...").
+**`--verbose` / `-v` flag:** Enables `info`-level logging to stderr. Log lines use env_logger's default format (level + target + message), visually distinguishing them from clean UI messages.
 
 **`RUST_LOG` environment variable:** For debugging, overrides the log level entirely. Example: `RUST_LOG=debug piv-keyring-unlock unlock`.
-
-```rust
-fn init_logging(verbose: bool) {
-    let mut builder = env_logger::Builder::from_default_env();
-    if verbose {
-        builder.filter_level(log::LevelFilter::Info);
-    }
-    // RUST_LOG takes precedence if set
-    builder.init();
-}
-```
 
 ## Global CLI Options
 
@@ -91,7 +80,7 @@ These flags are available on all subcommands:
 
 ## Output Convention
 
-- Normal output goes to **stdout** (secret values, list output, status)
-- Progress messages and logging go to **stderr** (via `log` crate)
-- Error messages go to **stderr** (via `anyhow` display)
+- **stdout**: Data output only (secret values, table listings, metadata display)
+- **stderr**: User-facing messages via `ui::status()` / `ui::warn()`, log output (with `-v`), error messages (via `anyhow` display)
 - Secrets are never logged, even at `trace` level
+- All interactive prompts and confirmations go through the `ui` module — see `ui.md`
