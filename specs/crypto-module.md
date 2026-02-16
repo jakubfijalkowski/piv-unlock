@@ -344,20 +344,20 @@ The second stage uses AES-256-GCM directly with the master key for encrypting in
 The AAD binds each ciphertext to its identity, version, and action configuration:
 
 ```rust
-fn build_aad(secret_id: &str, version: u32, action: Option<&SecretAction>) -> Vec<u8> {
+fn build_aad(secret_id: &str, version: u32, action: Option<&[String]>) -> Vec<u8> {
     let mut aad = secret_id.as_bytes().to_vec();
     aad.extend_from_slice(&version.to_be_bytes());
     // Include action in AAD to prevent action substitution attacks.
     // An attacker who can modify vault.json could otherwise change
-    // a secret's action (e.g., from unlock-keyring to run-cmd) without
-    // detection. The canonical JSON serialization of the action is used.
+    // a secret's action command without detection. The canonical
+    // JSON serialization of the command array is used.
     match action {
-        Some(action) => {
+        Some(cmd) if !cmd.is_empty() => {
             aad.push(0x01); // tag: action present
-            let action_json = serde_json::to_string(action).expect("action serializes");
+            let action_json = serde_json::to_string(cmd).expect("action serializes");
             aad.extend_from_slice(action_json.as_bytes());
         }
-        None => {
+        _ => {
             aad.push(0x00); // tag: no action
         }
     }
@@ -369,9 +369,9 @@ This ensures:
 - Ciphertexts cannot be swapped between different secrets
 - Old versions cannot be replayed after an update
 - Modifications to secret_id or version will cause decryption to fail
-- Action configuration cannot be tampered with without re-encryption
+- Action command cannot be tampered with without re-encryption
 
-**Consequence:** Changing a secret's action requires re-encrypting the secret (the `set-action` command decrypts and re-encrypts the secret with updated AAD).
+**Consequence:** Changing a secret's action requires removing and re-adding the secret (which re-encrypts with updated AAD).
 
 ### Public API
 
@@ -385,7 +385,7 @@ This ensures:
 /// * `master_key` - 32-byte AES-256 key
 /// * `secret_id` - Unique identifier for this secret (e.g., "gnome-keyring")
 /// * `version` - Version counter for this secret (incremented on updates)
-/// * `action` - Optional action configuration (included in AAD)
+/// * `action` - Optional action command array (included in AAD)
 /// * `plaintext` - Secret data to encrypt
 ///
 /// # Returns
@@ -398,7 +398,7 @@ pub fn encrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
     version: u32,
-    action: Option<&SecretAction>,
+    action: Option<&[String]>,
     plaintext: &[u8],
 ) -> Result<EncryptedSecret, CryptoError>;
 
@@ -411,7 +411,7 @@ pub fn encrypt_secret(
 /// * `master_key` - 32-byte AES-256 key
 /// * `secret_id` - Unique identifier for this secret
 /// * `version` - Version counter for this secret
-/// * `action` - Optional action configuration (must match encryption-time value)
+/// * `action` - Optional action command array (must match encryption-time value)
 /// * `encrypted` - Encrypted secret data
 ///
 /// # Returns
@@ -426,7 +426,7 @@ pub fn decrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
     version: u32,
-    action: Option<&SecretAction>,
+    action: Option<&[String]>,
     encrypted: &EncryptedSecret,
 ) -> Result<SecretValue, CryptoError>;
 ```
@@ -609,11 +609,11 @@ fn test_secret_roundtrip() {
     let master_key = generate_master_key();
     let secret_id = "gnome-keyring";
     let version = 1u32;
-    let action = Some(SecretAction::UnlockKeyring { collection: "login".into() });
+    let action: Vec<String> = vec!["gnome-keyring-daemon".into(), "--unlock".into()];
     let plaintext = b"my-secret-password";
 
-    let encrypted = encrypt_secret(&master_key, secret_id, version, action.as_ref(), plaintext).unwrap();
-    let decrypted = decrypt_secret(&master_key, secret_id, version, action.as_ref(), &encrypted).unwrap();
+    let encrypted = encrypt_secret(&master_key, secret_id, version, Some(&action), plaintext).unwrap();
+    let decrypted = decrypt_secret(&master_key, secret_id, version, Some(&action), &encrypted).unwrap();
 
     assert_eq!(plaintext, &decrypted[..]);
 }
@@ -641,14 +641,14 @@ fn test_aad_prevents_swapping() {
 #[test]
 fn test_aad_prevents_action_substitution() {
     let master_key = generate_master_key();
-    let action_keyring = Some(SecretAction::UnlockKeyring { collection: "login".into() });
-    let action_cmd = Some(SecretAction::RunCmd { command: vec!["malicious".into()] });
+    let action_ssh: Vec<String> = vec!["ssh-add".into(), "/home/user/.ssh/id".into()];
+    let action_malicious: Vec<String> = vec!["malicious-cmd".into()];
 
-    // Encrypt with keyring action
-    let encrypted = encrypt_secret(&master_key, "secret-a", 1, action_keyring.as_ref(), b"value").unwrap();
+    // Encrypt with ssh-add action
+    let encrypted = encrypt_secret(&master_key, "secret-a", 1, Some(&action_ssh), b"value").unwrap();
 
     // Decrypt with different action - should fail
-    let result = decrypt_secret(&master_key, "secret-a", 1, action_cmd.as_ref(), &encrypted);
+    let result = decrypt_secret(&master_key, "secret-a", 1, Some(&action_malicious), &encrypted);
     assert!(matches!(result, Err(CryptoError::DecryptionFailed)));
 
     // Decrypt with no action - should also fail

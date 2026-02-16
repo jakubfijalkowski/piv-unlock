@@ -298,7 +298,7 @@ If the application inside the container cannot communicate with the YubiKey:
 1. Verify host pcscd is running: `systemctl status pcscd`
 2. Verify socket exists: `ls -la /run/pcscd/pcscd.comm`
 3. Verify from host: `pcsc_scan` (should list connected readers)
-4. Verify inside container: the application's `piv status` command should detect connected YubiKeys
+4. Verify inside container: the application should detect connected YubiKeys during `init` or `device add`
 
 ## Multiple Claude Code Instances
 

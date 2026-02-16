@@ -41,7 +41,7 @@ This specification describes how `piv-keyring-unlock` manages secrets using a tw
 │       ├──► "ssh/id_ed25519" (version 3) ──► ciphertext + tag            │
 │       └──► "my-custom-secret" (version 1) ──► ciphertext + tag          │
 │                                                                         │
-│   AAD = secret_id + version (prevents swapping/replay)                  │
+│   AAD = secret_id + version + action_json (prevents swapping/replay)    │
 │                                                                         │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
@@ -50,7 +50,7 @@ This specification describes how `piv-keyring-unlock` manages secrets using a tw
 
 See `crypto-module.md` for detailed algorithm specifications. Summary:
 - **Master Key Layer**: ECIES with NIST P-256, HKDF-SHA256, AES-256-GCM
-- **Secrets Layer**: AES-256-GCM with AAD binding (secret_id + version)
+- **Secrets Layer**: AES-256-GCM with AAD binding (secret_id + version + action)
 
 ### Operation Efficiency
 
@@ -108,7 +108,9 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
       "modified_at": "2026-01-18T12:00:00Z",
       "version": 1,
       "nonce": "dW5pcXVlbm9uY2Ux",
-      "ciphertext": "c2VjcmV0X2RhdGFfaGVyZQ=="
+      "ciphertext": "c2VjcmV0X2RhdGFfaGVyZQ==",
+      "action": ["gnome-keyring-daemon", "--unlock"],
+      "action_order": 10
     },
     "ssh/id_ed25519": {
       "description": "SSH key passphrase",
@@ -116,7 +118,17 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
       "modified_at": "2026-01-18T15:00:00Z",
       "version": 3,
       "nonce": "dW5pcXVlbm9uY2Uy",
-      "ciphertext": "c3NoX3Bhc3NwaHJhc2U="
+      "ciphertext": "c3NoX3Bhc3NwaHJhc2U=",
+      "action": ["ssh-add", "/home/user/.ssh/id_ed25519"],
+      "action_order": 20
+    },
+    "backup-encryption": {
+      "description": "Backup encryption passphrase",
+      "created_at": "2026-01-18T14:00:00Z",
+      "modified_at": "2026-01-18T14:00:00Z",
+      "version": 1,
+      "nonce": "dW5pcXVlbm9uY2Uz",
+      "ciphertext": "YmFja3VwX3Bhc3NwaHJhc2U="
     }
   }
 }
@@ -148,7 +160,7 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 - `version`: Incremented on each modification (used in AAD)
 - `nonce`: 12-byte AES-GCM nonce (base64)
 - `ciphertext`: Encrypted secret + auth tag (base64)
-- `action`: Optional action to execute during `unlock`
+- `action`: Optional command array to execute during `unlock` (e.g., `["ssh-add", "/path/to/key"]`)
 - `action_order`: Optional explicit ordering key for action execution (lower runs first)
 
 ### File Permissions
@@ -183,13 +195,14 @@ Initialize a new vault with the first YubiKey.
 - If a vault already exists at the default path: error immediately with `VaultError::AlreadyExists`
 - If no YubiKey is connected: error immediately with `PivError::NoDeviceFound`
 
-**Options:**
-- `--pin-policy <POLICY>` - PIN policy for generated key (default: `once`)
-- `--touch-policy <POLICY>` - Touch policy for generated key (default: `never`)
-- `--mgm-algorithm <ALG>` - Management key algorithm override (`auto`, `3des`, `aes128`, `aes192`, `aes256`)
+**Required flags:**
+- `--pin-policy <POLICY>` - PIN policy for generated key (`never`, `once`, `always`). **Mandatory.**
+- `--touch-policy <POLICY>` - Touch policy for generated key (`never`, `always`, `cached`). **Mandatory.**
+
+The `default` policy value is **not accepted**. Users must make an explicit choice.
 
 ```
-$ piv-keyring-unlock init
+$ piv-keyring-unlock init --pin-policy once --touch-policy never
 
 No vault found. Creating new vault...
 
@@ -200,7 +213,7 @@ Select YubiKey [1]: 1
 
 Slot R1 is empty. Generate new key? [Y/n]: y
 
-[Pinentry dialog: "Enter management key for YubiKey 12345678 (or leave blank for default)"]
+Management key (hex): ████████████████████████████████████████████████
 
 Generating ECC P-256 key in slot R1 (PIN: once, Touch: never)...
 Key generated successfully.
@@ -213,14 +226,28 @@ Encrypting master key for YubiKey...
 Vault created successfully at ~/.local/share/piv-keyring-unlock/vault.json
 ```
 
-Note: Management key entry is handled by `pinentry` (GUI dialog or curses), not stdin. PIN is only requested if the key's PinPolicy requires it.
+The management key is collected via interactive stdin prompt with hidden input (not echoed). Empty input is not accepted.
 
-### `piv-keyring-unlock secret add <id>`
+### `piv-keyring-unlock secret add <ID> [OPTIONS] [-- <ACTION_CMD>...]`
 
-Add or update a secret.
+Add or update a secret. The secret value is read from stdin. An optional action command can be specified after `--`.
+
+**Arguments:**
+- `<ID>` - Secret identifier (e.g., `gnome-keyring`, `ssh/id_ed25519`)
+
+**Options:**
+- `--description <TEXT>` - Human-readable description (optional)
+- `--action-order <N>` - Execution order for action (optional, lower runs first)
+
+**Trailing arguments (after `--`):**
+- `<ACTION_CMD>...` - Command and arguments to execute during `unlock`. If not provided, the secret has no action (stored for manual retrieval via `secret get` only).
+
+**Secret value input:**
+- If stdin is a TTY: prompt interactively with hidden input (echo disabled), then prompt a second time for confirmation
+- If stdin is piped: read all bytes until EOF silently (no prompt)
 
 ```
-$ piv-keyring-unlock secret add gnome-keyring
+$ piv-keyring-unlock secret add gnome-keyring --description "GNOME Keyring login password" --action-order 10 -- gnome-keyring-daemon --unlock
 
 Insert enrolled YubiKey to unlock vault.
 Found: Primary YubiKey (12345678)
@@ -228,32 +255,35 @@ PIN Policy: Once
 
 [Pinentry dialog: "Enter PIN for YubiKey 12345678"]
 
-Enter description []: GNOME Keyring login password
-
-[Pinentry dialog: "Enter secret value for gnome-keyring" with confirmation]
+Secret value: ████████████████
+Confirm secret value: ████████████████
 
 Secret "gnome-keyring" added successfully.
 ```
 
-If the key was generated with `--pin-policy never`, the PIN dialog is skipped:
+Piped input example:
 
 ```
-$ piv-keyring-unlock secret add gnome-keyring
+$ echo -n "my-password" | piv-keyring-unlock secret add gnome-keyring --description "GNOME Keyring login password" -- gnome-keyring-daemon --unlock
 
 Insert enrolled YubiKey to unlock vault.
 Found: Primary YubiKey (12345678)
-PIN Policy: Never
 
-Enter description []: GNOME Keyring login password
-
-[Pinentry dialog: "Enter secret value for gnome-keyring" with confirmation]
+[Pinentry dialog: "Enter PIN for YubiKey 12345678"]
 
 Secret "gnome-keyring" added successfully.
 ```
 
-### `piv-keyring-unlock secret get <id>`
+If a secret with the same ID already exists, its version is incremented and the value is re-encrypted.
 
-Retrieve and display a secret.
+**To change a secret's action:** remove the secret with `secret remove`, then re-add it with the new action. There is no `set-action` command.
+
+### `piv-keyring-unlock secret get <ID>`
+
+Retrieve and display a secret value. The raw secret bytes are written to stdout.
+
+**Arguments:**
+- `<ID>` - Secret identifier
 
 ```
 $ piv-keyring-unlock secret get gnome-keyring
@@ -263,11 +293,13 @@ Found: Primary YubiKey (12345678)
 
 [Pinentry dialog: "Enter PIN for YubiKey 12345678"]
 
-Secret "gnome-keyring": ********
+my-secret-password
+```
 
-# Or with --show flag to reveal:
-$ piv-keyring-unlock secret get gnome-keyring --show
-Secret "gnome-keyring": mysecretpassword
+The output is the raw secret value followed by a newline. This supports piping to other commands:
+
+```
+$ piv-keyring-unlock secret get gnome-keyring | some-command
 ```
 
 ### `piv-keyring-unlock secret list`
@@ -284,7 +316,7 @@ Secrets in vault:
   ssh/id_ed25519      SSH key passphrase           2026-01-18
 ```
 
-### `piv-keyring-unlock secret remove <id>`
+### `piv-keyring-unlock secret remove <ID>`
 
 Remove a secret.
 
@@ -296,20 +328,47 @@ Remove secret "ssh/id_ed25519"? [y/N]: y
 Secret removed.
 ```
 
+### `piv-keyring-unlock secret show <ID>`
+
+Show secret details including its action (without decrypting the secret value).
+
+```
+$ piv-keyring-unlock secret show gnome-keyring
+
+Secret: gnome-keyring
+  Description: GNOME Keyring login password
+  Created: 2026-01-18 12:00:00 UTC
+  Modified: 2026-01-18 12:00:00 UTC
+  Version: 1
+  Action: gnome-keyring-daemon --unlock
+  Order: 10
+```
+
+For secrets without an action:
+
+```
+$ piv-keyring-unlock secret show backup-encryption
+
+Secret: backup-encryption
+  Description: Backup encryption passphrase
+  Created: 2026-01-18 14:00:00 UTC
+  Modified: 2026-01-18 14:00:00 UTC
+  Version: 1
+  Action: (none)
+```
+
 ### `piv-keyring-unlock device add`
 
 Enroll a new YubiKey.
 
-**Options:**
-- `--pin-policy <POLICY>` - PIN policy for generated key (default: `once`)
-  - `default`, `never`, `once`, `always`
-- `--touch-policy <POLICY>` - Touch policy for generated key (default: `never`)
-  - `default`, `never`, `always`, `cached`
-- `--mgm-algorithm <ALG>` - Management key algorithm override when parsing hex management keys
-  - `auto` (default), `3des`, `aes128`, `aes192`, `aes256`
+**Required flags:**
+- `--pin-policy <POLICY>` - PIN policy for generated key (`never`, `once`, `always`). **Mandatory.**
+- `--touch-policy <POLICY>` - Touch policy for generated key (`never`, `always`, `cached`). **Mandatory.**
+
+The `default` policy value is **not accepted**. Users must make an explicit choice.
 
 ```
-$ piv-keyring-unlock device add
+$ piv-keyring-unlock device add --pin-policy once --touch-policy never
 
 Insert enrolled YubiKey to unlock vault.
 Found: Primary YubiKey (12345678)
@@ -321,7 +380,7 @@ Found: Serial 87654321, Slot R1: Empty
 
 Generate new key in slot R1? [Y/n]: y
 
-[Pinentry dialog: "Enter management key for YubiKey 87654321 (or leave blank for default)"]
+Management key (hex): ████████████████████████████████████████████████
 
 Generating ECC P-256 key (PIN: once, Touch: never)...
 Enter a name for this YubiKey: Backup YubiKey
@@ -330,10 +389,7 @@ Encrypting master key for new YubiKey...
 Done! YubiKey "Backup YubiKey" (87654321) enrolled.
 ```
 
-Example with custom policies:
-```
-$ piv-keyring-unlock device add --pin-policy always --touch-policy cached
-```
+The management key is collected via interactive stdin prompt with hidden input. Empty input is not accepted.
 
 ### `piv-keyring-unlock device list`
 
@@ -406,22 +462,94 @@ WARNING: Device 87654321 was skipped and can no longer decrypt the vault.
          Re-enroll it with: piv-keyring-unlock device add
 ```
 
-### `piv-keyring-unlock unlock-keyring`
+### `piv-keyring-unlock unlock`
 
-Convenience command: decrypt gnome-keyring secret and unlock GNOME Keyring.
+Execute all configured actions by decrypting their secrets.
+
+**Options:**
+- `--dry-run` - Show what would be executed without actually running anything
 
 ```
-$ piv-keyring-unlock unlock-keyring
+$ piv-keyring-unlock unlock
 
 Found: Primary YubiKey (12345678)
+PIN Policy: Once
 
 [Pinentry dialog: "Enter PIN for YubiKey 12345678"]
 
-Decrypting keyring secret...
-Unlocking GNOME Keyring...
+Decrypting master key...
+Executing 2 configured actions:
 
-Keyring unlocked successfully.
+  [1/2] gnome-keyring (gnome-keyring-daemon --unlock)
+        ✓ Command completed (exit 0)
+
+  [2/2] ssh/id_ed25519 (ssh-add /home/user/.ssh/id_ed25519)
+        ✓ Command completed (exit 0)
+
+Unlock complete: 2 succeeded, 0 failed
 ```
+
+**Dry-run mode:**
+
+```
+$ piv-keyring-unlock unlock --dry-run
+
+Dry run - the following actions would be executed:
+
+  [1/2] gnome-keyring
+        Action: gnome-keyring-daemon --unlock
+
+  [2/2] ssh/id_ed25519
+        Action: ssh-add /home/user/.ssh/id_ed25519
+
+  [skip] backup-encryption
+         No action configured
+
+2 actions would be executed, 1 secret has no action
+```
+
+**Error handling**: Failures are logged but do not stop execution of remaining actions (silent failure + log pattern).
+
+### `piv-keyring-unlock unlock <ID>`
+
+Execute the action for a single secret by decrypting it.
+
+**Arguments:**
+- `<ID>` - Secret identifier
+
+The secret must have an action configured. If it does not, the command errors.
+
+```
+$ piv-keyring-unlock unlock gnome-keyring
+
+Found: Primary YubiKey (12345678)
+PIN Policy: Once
+
+[Pinentry dialog: "Enter PIN for YubiKey 12345678"]
+
+Decrypting secret "gnome-keyring"...
+Executing: gnome-keyring-daemon --unlock
+✓ Command completed (exit 0)
+```
+
+If the secret has no action:
+
+```
+$ piv-keyring-unlock unlock backup-encryption
+
+Error: Secret "backup-encryption" has no action configured.
+Use 'secret get' to retrieve the value, or add an action by re-adding the secret.
+```
+
+### Removed Commands
+
+The following commands do **not** exist:
+
+- **`unlock-keyring`** — There is no special-casing for GNOME Keyring or any other specific secret type. To unlock the GNOME Keyring, users add a secret with the action `gnome-keyring-daemon --unlock` and use `unlock` or `unlock <id>`.
+
+- **`secret set-action`** — To change a secret's action, users must `secret remove` and then `secret add` with the new action. This is simpler and avoids the complexity of re-encryption with updated AAD in-place.
+
+- **`piv status`**, **`piv test`**, **`piv change-pin`**, **`piv change-mgm-key`** — This is not a general-purpose YubiKey management tool. Users should use `ykman` for these operations.
 
 ## Library API
 
@@ -439,23 +567,6 @@ pub use crate::crypto::{MasterKey, SecretValue, EciesEncryptedData};
 // Re-export Serial type from piv module (originally from yubikey crate)
 pub use crate::piv::Serial;
 
-/// Action to perform when a secret is unlocked
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-pub enum SecretAction {
-    /// Unlock a GNOME Keyring collection
-    ///
-    /// Initial implementation supports only the `login` collection.
-    UnlockKeyring {
-        collection: String,
-    },
-    /// Run a command with the secret written to stdin
-    RunCmd {
-        /// Command and arguments to execute
-        command: Vec<String>,
-    },
-}
-
 /// Secret entry in vault (wraps crypto layer's encrypted data with metadata)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretEntry {
@@ -471,9 +582,11 @@ pub struct SecretEntry {
     pub nonce: String,
     /// Ciphertext + auth tag (base64)
     pub ciphertext: String,
-    /// Optional action to perform when this secret is unlocked
+    /// Optional command to execute when this secret is unlocked.
+    /// The first element is the program, remaining elements are arguments.
+    /// Example: ["ssh-add", "/home/user/.ssh/id_ed25519"]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub action: Option<SecretAction>,
+    pub action: Option<Vec<String>>,
     /// Explicit action ordering key (lower values execute first)
     ///
     /// Only relevant when `action` is present.
@@ -597,30 +710,6 @@ pub fn generate_master_key_id() -> String {
 
 **Integration with YubiKey**: The crypto module accepts a pre-computed `SharedSecret` from YubiKey ECDH operations. This separation keeps YubiKey-specific code in the `piv` module while the `crypto` module handles key derivation and symmetric encryption.
 
-### Module: `keyring`
-
-```rust
-/// Result of a keyring unlock attempt
-#[derive(Debug)]
-pub enum KeyringUnlockResult {
-    Success,
-    AlreadyUnlocked,
-    WrongPassword,
-    DaemonUnavailable,
-    Error(String),
-}
-
-/// Unlock a GNOME Keyring collection using gnome-keyring-daemon.
-///
-/// Initial implementation supports the `login` collection only.
-/// This is a blocking call that spawns gnome-keyring-daemon and waits
-/// for completion.
-pub fn unlock_keyring(
-    password: &[u8],
-    collection: &str,
-) -> KeyringUnlockResult;
-```
-
 ## PIN Entry via Pinentry
 
 PIN collection is **conditionally** delegated to the `pinentry` program based on the key's `PinPolicy`:
@@ -636,6 +725,8 @@ When PIN is required, pinentry provides:
 - Secure PIN entry via GUI (pinentry-gtk, pinentry-qt) or curses fallback
 - Integration with desktop environments
 - Consistent UX with GPG/SSH agent
+
+**Pinentry is used exclusively for PIN collection.** It is never used for secret values, management keys, or any other input.
 
 ### Pinentry Protocol
 
@@ -674,9 +765,6 @@ pub struct PinRequest {
 /// Request PIN via pinentry (blocking)
 pub fn get_pin(request: &PinRequest) -> Result<Zeroizing<String>, PinentryError>;
 
-/// Request secret value via pinentry (blocking, for adding secrets)
-pub fn get_secret(request: &PinRequest, confirm: bool) -> Result<Zeroizing<String>, PinentryError>;
-
 #[derive(Debug, thiserror::Error)]
 pub enum PinentryError {
     #[error("Pinentry not found. Install pinentry-gtk2, pinentry-gnome3, or pinentry-curses")]
@@ -703,6 +791,58 @@ The program searches for pinentry in this order:
 5. `pinentry-curses` (terminal fallback)
 6. `pinentry` (system default)
 
+## Secret Value Input
+
+Secret values are collected via stdin, **never via pinentry**.
+
+### TTY Mode (Interactive)
+
+When stdin is a TTY (terminal), the application prompts the user interactively with hidden input:
+
+```
+Secret value: ████████████████
+Confirm secret value: ████████████████
+```
+
+Terminal echo is disabled during input (using `termios` or equivalent). The user types the secret, presses Enter, then confirms by typing it again. If the two inputs don't match, the user is prompted to retry.
+
+The input is read as a UTF-8 string, trimmed of the trailing newline, and stored as bytes.
+
+### Pipe Mode (Non-Interactive)
+
+When stdin is not a TTY (piped or redirected), the application reads all bytes from stdin until EOF:
+
+```
+$ echo -n "my-password" | piv-keyring-unlock secret add my-secret
+```
+
+No prompt is displayed. No confirmation is requested. The raw bytes (up to EOF) are used as the secret value.
+
+### Memory Safety
+
+In both modes, the secret value is wrapped in `Zeroizing<Vec<u8>>` and securely erased from memory after encryption.
+
+## Management Key Input
+
+Management keys are collected via interactive stdin prompt with hidden input (echo disabled), **never via pinentry**.
+
+```
+Management key (hex): ████████████████████████████████████████████████
+```
+
+The user must provide a hex-encoded management key string. Empty input is **not accepted** — there is no "use factory default" shortcut.
+
+The hex string is parsed based on its length to determine the algorithm:
+
+| Hex Length | Key Length | Algorithm |
+|------------|-----------|-----------|
+| 32 chars | 16 bytes | AES-128 |
+| 48 chars | 24 bytes | 3DES or AES-192 (disambiguated by firmware version) |
+| 64 chars | 32 bytes | AES-256 |
+| Other | Invalid | Error: re-prompt |
+
+See `piv-management.md` for detailed management key handling.
+
 ## Security Considerations
 
 ### Memory Handling
@@ -721,9 +861,12 @@ let secret: SecretValue = decrypt_secret(&master_key, secret_id, version, &encry
 
 ### AAD Construction
 
-See `crypto-module.md` for AAD implementation details. The AAD binds each secret's ciphertext to its `secret_id` and `version`, preventing:
+See `crypto-module.md` for AAD implementation details. The AAD binds each secret's ciphertext to its `secret_id`, `version`, and `action`, preventing:
 1. Ciphertexts from being swapped between secrets
 2. Old versions from being replayed after update
+3. Action commands from being substituted without re-encryption
+
+**Consequence:** Changing a secret's action requires removing and re-adding the secret (which re-encrypts with updated AAD).
 
 ### PIN Security
 
@@ -734,13 +877,22 @@ See `crypto-module.md` for AAD implementation details. The AAD binds each secret
 - PIN transmission to YubiKey occurs over PC/SC (local, not network)
 - After 3 failed PIN attempts, YubiKey locks (hardware enforced)
 
+### Input Separation
+
+To prevent confusion and potential security issues, different types of sensitive input use different collection mechanisms:
+
+| Input Type | Collection Method | Rationale |
+|-----------|-------------------|-----------|
+| YubiKey PIN | `pinentry` (GUI/curses) | Secure, consistent with GPG/SSH, supports retry with error messages |
+| Secret value | stdin (TTY prompt or pipe) | Supports both interactive and scripted workflows |
+| Management key | stdin (TTY prompt, hex) | Explicit hex input, no default fallback |
+
 ### Touch Notification
 
 When a key requires physical touch (`TouchPolicy::Always` or `TouchPolicy::Cached`):
-- A desktop notification is sent via D-Bus (org.freedesktop.Notifications) before the ECDH operation
+- A desktop notification is sent via notify-send before the ECDH operation
 - Notification uses critical urgency to ensure visibility
-- Notification is dismissed after successful touch
-- If D-Bus is unavailable, operation proceeds without notification (graceful degradation)
+- If notify-send is unavailable, operation proceeds without notification (graceful degradation)
 
 See `piv-management.md` for the `notify` module specification.
 
@@ -755,6 +907,7 @@ See `piv-management.md` for the `notify` module specification.
 | **Memory forensics** | All secrets zeroized after use |
 | **Ciphertext swapping** | AAD includes secret ID |
 | **Version rollback** | AAD includes version counter |
+| **Action substitution** | AAD includes action command JSON |
 | **Device impersonation** | Public key fingerprint verified |
 | **Master key compromise** | Rotate master key, re-encrypt all |
 
@@ -778,7 +931,7 @@ This strategy provides transparent failover: if the primary YubiKey has a hardwa
 
 **If all enrolled YubiKeys are lost, secrets are irrecoverable.** The master key can only be decrypted by an enrolled YubiKey's private key, which never leaves the hardware. There is no recovery key, no passphrase backup, and no administrative override.
 
-**Mitigation:** Enroll at least 2 YubiKeys and store the backup in a separate physical location. Periodically test the backup YubiKey with `piv-keyring-unlock piv test`.
+**Mitigation:** Enroll at least 2 YubiKeys and store the backup in a separate physical location.
 
 ### Backup Recommendations
 
@@ -854,189 +1007,76 @@ which = "7"
 
 See also:
 - `crypto-module.md` for cryptographic dependencies (p256, aes-gcm, hkdf, sha2, rand, zeroize, base64)
-- `piv-management.md` for YubiKey and notification dependencies (yubikey, zbus)
+- `piv-management.md` for YubiKey and notification dependencies (yubikey)
 
 ## Secret Actions
 
-Secrets can have **actions** associated with them that define how the secret is used when unlocked. This allows the `unlock` command to decrypt all configured secrets and execute their associated actions in sequence.
+Secrets can have an **action** associated with them — a command that is executed when the secret is unlocked. The action is simply a command array (program + arguments). The decrypted secret value is written to the command's stdin.
 
-### Action Types
+### Action Model
 
-| Type | Description | Use Case |
-|------|-------------|----------|
-| `unlock-keyring` | Unlock GNOME Keyring (login collection) | Login keyring |
-| `run-cmd` | Execute a command with secret on stdin | SSH agent, GPG agent, custom scripts |
+The action is stored directly as a JSON array of strings on the `SecretEntry`:
 
-### Vault Schema (v1)
+```rust
+/// Secret entry fields related to actions:
+pub struct SecretEntry {
+    // ... other fields ...
 
-In v1, each secret entry includes optional `action` and `action_order` fields.
+    /// Optional command to execute when this secret is unlocked.
+    /// First element is the program, remaining elements are arguments.
+    /// Example: vec!["ssh-add".into(), "/home/user/.ssh/id_ed25519".into()]
+    pub action: Option<Vec<String>>,
 
+    /// Explicit action ordering key (lower values execute first)
+    pub action_order: Option<u32>,
+}
+```
+
+There is no tagged-union action type enum. All actions are command executions — the decrypted secret is written to the command's stdin, then stdin is closed (EOF). If a user wants to unlock a GNOME Keyring, they use `gnome-keyring-daemon --unlock` as the command.
+
+### Vault Schema Examples
+
+**Secret with action:**
 ```json
 {
-  "secrets": {
-    "gnome-keyring": {
-      "description": "GNOME Keyring login password",
-      "created_at": "2026-01-18T12:00:00Z",
-      "modified_at": "2026-01-18T12:00:00Z",
-      "version": 1,
-      "nonce": "dW5pcXVlbm9uY2Ux",
-      "ciphertext": "c2VjcmV0X2RhdGFfaGVyZQ==",
-      "action_order": 10,
-      "action": {
-        "type": "unlock-keyring",
-        "collection": "login"
-      }
-    },
-    "ssh/id_ed25519": {
-      "description": "SSH key passphrase",
-      "created_at": "2026-01-18T13:00:00Z",
-      "modified_at": "2026-01-18T15:00:00Z",
-      "version": 3,
-      "nonce": "dW5pcXVlbm9uY2Uy",
-      "ciphertext": "c3NoX3Bhc3NwaHJhc2U=",
-      "action_order": 20,
-      "action": {
-        "type": "run-cmd",
-        "command": ["ssh-add", "/home/user/.ssh/id_ed25519"]
-      }
-    },
-    "gpg-passphrase": {
-      "description": "GPG key passphrase",
-      "created_at": "2026-01-18T14:00:00Z",
-      "modified_at": "2026-01-18T14:00:00Z",
-      "version": 1,
-      "nonce": "dW5pcXVlbm9uY2Uz",
-      "ciphertext": "Z3BnX3Bhc3NwaHJhc2U="
-    }
+  "gnome-keyring": {
+    "description": "GNOME Keyring login password",
+    "created_at": "2026-01-18T12:00:00Z",
+    "modified_at": "2026-01-18T12:00:00Z",
+    "version": 1,
+    "nonce": "dW5pcXVlbm9uY2Ux",
+    "ciphertext": "c2VjcmV0X2RhdGFfaGVyZQ==",
+    "action": ["gnome-keyring-daemon", "--unlock"],
+    "action_order": 10
   }
 }
 ```
 
-### Action Data Structures
-
-```rust
-use serde::{Deserialize, Serialize};
-
-/// Action to perform when a secret is unlocked
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-pub enum SecretAction {
-    /// Unlock a GNOME Keyring collection
-    UnlockKeyring {
-        /// Collection name (currently only "login" is supported)
-        collection: String,
-    },
-    /// Run a command with the secret written to stdin
-    RunCmd {
-        /// Command and arguments to execute
-        command: Vec<String>,
-    },
+**Secret without action (for manual retrieval only):**
+```json
+{
+  "backup-encryption": {
+    "description": "Backup encryption passphrase",
+    "created_at": "2026-01-18T14:00:00Z",
+    "modified_at": "2026-01-18T14:00:00Z",
+    "version": 1,
+    "nonce": "dW5pcXVlbm9uY2Uz",
+    "ciphertext": "YmFja3VwX3Bhc3NwaHJhc2U="
+  }
 }
 ```
 
-`SecretEntry` is defined in the `vault` module API above and includes
-`action: Option<SecretAction>` and `action_order: Option<u32>`.
+### Command Execution
 
-### Keyring Unlock Implementation
+When an action is executed, the application:
 
-The `unlock-keyring` action uses `gnome-keyring-daemon --unlock` for non-interactive unlock:
-
-```rust
-use std::process::{Command, Stdio};
-use std::io::Write;
-use log::{info, warn, error};
-
-/// Unlock a GNOME Keyring collection using gnome-keyring-daemon
-///
-/// This spawns `gnome-keyring-daemon --unlock` and writes the password to stdin.
-/// The daemon reads the password and unlocks the login keyring.
-/// This is a blocking call.
-///
-/// # Arguments
-/// * `password` - The keyring password (zeroized after use)
-/// * `collection` - Collection name (currently only "login" is supported via daemon)
-///
-/// # Returns
-/// * `KeyringUnlockResult` indicating success or failure mode
-pub fn unlock_keyring(
-    password: &[u8],
-    collection: &str,
-) -> KeyringUnlockResult {
-    // The gnome-keyring-daemon --unlock only supports the login keyring
-    // For other collections, we'd need D-Bus Secret Service API with interactive prompt
-    if collection != "login" {
-        warn!(
-            "Non-login collection specified ({}); gnome-keyring-daemon only supports login keyring",
-            collection
-        );
-    }
-
-    // Check if daemon is available
-    let daemon_path = match which::which("gnome-keyring-daemon") {
-        Ok(path) => path,
-        Err(_) => {
-            error!("gnome-keyring-daemon not found in PATH");
-            return KeyringUnlockResult::DaemonUnavailable;
-        }
-    };
-
-    // Spawn the daemon with --unlock flag
-    let mut child = match Command::new(daemon_path)
-        .arg("--unlock")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(e) => {
-            error!("Failed to spawn gnome-keyring-daemon: {}", e);
-            return KeyringUnlockResult::Error(format!("spawn failed: {}", e));
-        }
-    };
-
-    // Write password to stdin and close it
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(password) {
-            error!("Failed to write password to daemon stdin: {}", e);
-            return KeyringUnlockResult::Error(format!("stdin write failed: {}", e));
-        }
-        // stdin is dropped here, closing the pipe
-    }
-
-    // Wait for daemon to complete
-    match child.wait() {
-        Ok(status) => {
-            if status.success() {
-                info!("Keyring '{}' unlocked successfully", collection);
-                KeyringUnlockResult::Success
-            } else {
-                // Non-zero exit typically means wrong password or already unlocked
-                // gnome-keyring-daemon doesn't distinguish these well
-                warn!(
-                    "gnome-keyring-daemon exited with status {:?} for collection '{}'",
-                    status.code(), collection
-                );
-                KeyringUnlockResult::WrongPassword
-            }
-        }
-        Err(e) => {
-            error!("Failed to wait for gnome-keyring-daemon: {}", e);
-            KeyringUnlockResult::Error(format!("wait failed: {}", e))
-        }
-    }
-}
-```
-
-### Command Execution Implementation
-
-The `run-cmd` action executes a command and writes the secret to its stdin:
+1. Spawns the command as a child process (no shell interpretation, direct `execve()`)
+2. Writes the decrypted secret to the command's stdin, followed by a newline
+3. Closes stdin (sends EOF)
+4. Waits for the command to complete
+5. Captures stderr for error reporting; stdout is discarded
 
 ```rust
-use std::process::{Command, Stdio};
-use std::io::Write;
-use log::{info, warn, debug};
-
 /// Result of command execution
 #[derive(Debug)]
 pub struct CmdResult {
@@ -1049,191 +1089,21 @@ pub struct CmdResult {
 }
 
 /// Execute a command with the secret written to its stdin
-///
-/// The secret is written to the command's stdin, then stdin is closed.
-/// The command runs without a timeout (waits indefinitely for completion).
-/// This is a blocking call.
-///
-/// # Arguments
-/// * `command` - Command and arguments to execute (first element is the program)
-/// * `secret` - Secret value to write to stdin (zeroized after use)
-///
-/// # Returns
-/// * `Ok(CmdResult)` with execution result
-/// * `Err` if the command couldn't be spawned
 pub fn run_command_with_secret(
     command: &[String],
     secret: &[u8],
-) -> Result<CmdResult, std::io::Error> {
-    if command.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "command cannot be empty",
-        ));
-    }
-
-    let program = &command[0];
-    let args = &command[1..];
-
-    debug!("Executing command '{}' with secret on stdin", program);
-
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())  // Don't capture stdout
-        .stderr(Stdio::piped()) // Capture stderr for error reporting
-        .spawn()?;
-
-    // Write secret to stdin
-    if let Some(mut stdin) = child.stdin.take() {
-        // Write the secret followed by newline (many programs expect this)
-        stdin.write_all(secret)?;
-        stdin.write_all(b"\n")?;
-        // stdin is dropped here, closing the pipe (sends EOF)
-    }
-
-    // Wait for command to complete (no timeout)
-    let output = child.wait_with_output()?;
-
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let exit_code = output.status.code();
-    let success = output.status.success();
-
-    if success {
-        info!("Command '{}' completed successfully", program);
-    } else {
-        warn!(
-            "Command '{}' failed with exit code {:?}: {}",
-            program, exit_code, stderr
-        );
-    }
-
-    Ok(CmdResult {
-        success,
-        exit_code,
-        stderr,
-    })
-}
+) -> Result<CmdResult, std::io::Error>;
 ```
 
-### Unlock Command
+### Execution Order
 
-The main `unlock` command decrypts all secrets with actions and executes them sequentially.
+Actions are executed in deterministic order using `action_order` from each `SecretEntry`:
 
-**With PIN policy (default):**
-
-```
-$ piv-keyring-unlock unlock
-
-Found: Primary YubiKey (12345678)
-PIN Policy: Once
-
-[Pinentry dialog: "Enter PIN for YubiKey 12345678"]
-
-Decrypting master key...
-Executing 2 configured actions:
-
-  [1/2] gnome-keyring (unlock-keyring: login)
-        ✓ Keyring unlocked
-
-  [2/2] ssh/id_ed25519 (run-cmd: ssh-add)
-        ✓ Command completed (exit 0)
-
-Unlock complete: 2 succeeded, 0 failed
-```
-
-**Without PIN (PinPolicy::Never) but with touch:**
-
-```
-$ piv-keyring-unlock unlock
-
-Found: Primary YubiKey (12345678)
-PIN Policy: Never
-Touch Policy: Always
-
-[Desktop notification: "YubiKey Touch Required - Touch your YubiKey to unlock secrets"]
-
-Decrypting master key...
-Executing 2 configured actions:
-
-  [1/2] gnome-keyring (unlock-keyring: login)
-        ✓ Keyring unlocked
-
-  [2/2] ssh/id_ed25519 (run-cmd: ssh-add)
-        ✓ Command completed (exit 0)
-
-Unlock complete: 2 succeeded, 0 failed
-```
-
-**Error handling**: Failures are logged but do not stop execution of remaining actions (silent failure + log pattern).
-
-### CLI Commands
-
-#### `piv-keyring-unlock unlock`
-
-Execute all configured actions by decrypting their secrets.
-
-**Options:**
-- `--dry-run` - Show what would be executed without actually running anything
-
-```
-$ piv-keyring-unlock unlock --dry-run
-
-Found: Primary YubiKey (12345678)
-
-Dry run - the following actions would be executed:
-
-  [1/2] gnome-keyring
-        Action: unlock-keyring
-        Collection: login
-
-  [2/2] ssh/id_ed25519
-        Action: run-cmd
-        Command: ssh-add /home/user/.ssh/id_ed25519
-
-  [skip] gpg-passphrase
-         No action configured
-
-2 actions would be executed, 1 secret has no action
-```
-
-#### `piv-keyring-unlock secret set-action <id> <type> [args...]`
-
-Configure an action for a secret.
-
-**Options:**
-- `--order <N>` - Optional execution order (ascending). If omitted, action runs after ordered actions.
-
-```
-# Set keyring unlock action
-$ piv-keyring-unlock secret set-action gnome-keyring unlock-keyring login --order 10
-Action set: unlock-keyring (collection: login)
-
-# Set command action
-$ piv-keyring-unlock secret set-action ssh/id_ed25519 run-cmd ssh-add ~/.ssh/id_ed25519 --order 20
-Action set: run-cmd (command: ssh-add ~/.ssh/id_ed25519)
-
-# Remove action
-$ piv-keyring-unlock secret set-action gpg-passphrase none
-Action removed from secret "gpg-passphrase"
-```
-
-#### `piv-keyring-unlock secret show <id>`
-
-Show secret details including its action (without decrypting the secret value).
-
-```
-$ piv-keyring-unlock secret show gnome-keyring
-
-Secret: gnome-keyring
-  Description: GNOME Keyring login password
-  Created: 2026-01-18 12:00:00 UTC
-  Modified: 2026-01-18 12:00:00 UTC
-  Version: 1
-
-  Action: unlock-keyring
-    Collection: login
-```
+1. Secrets with `action_order` are executed first, sorted ascending (`0, 1, 2, ...`)
+2. Secrets without `action_order` are executed afterward
+3. Ties are broken by `secret_id` lexicographic order
+4. Each action is executed to completion before the next begins
+5. Failures do not halt execution of remaining actions
 
 ### Library API
 
@@ -1272,7 +1142,7 @@ impl ActionExecutor {
     pub fn execute_action(
         &self,
         secret_id: &str,
-        action: &SecretAction,
+        action: &[String],
         secret_value: &SecretValue,
     ) -> ActionResult;
 
@@ -1292,16 +1162,6 @@ impl ActionExecutor {
     ) -> UnlockSummary;
 }
 ```
-
-### Execution Order
-
-Actions are executed in deterministic order using `action_order` from each `SecretEntry`:
-
-1. Secrets with `action_order` are executed first, sorted ascending (`0, 1, 2, ...`)
-2. Secrets without `action_order` are executed afterward
-3. Ties are broken by `secret_id` lexicographic order
-4. Each action is executed to completion before the next begins
-5. Failures do not halt execution of remaining actions
 
 ### Security Considerations
 
@@ -1334,9 +1194,6 @@ pub enum ActionError {
     #[error("No action configured for secret '{0}'")]
     NoAction(String),
 
-    #[error("Failed to unlock keyring: {0}")]
-    KeyringUnlock(String),
-
     #[error("Command execution failed: {0}")]
     CommandFailed(String),
 
@@ -1356,10 +1213,7 @@ pub enum ActionError {
   "secrets": {
     "keyring-password": {
       "description": "GNOME Keyring password",
-      "action": {
-        "type": "unlock-keyring",
-        "collection": "login"
-      }
+      "action": ["gnome-keyring-daemon", "--unlock"]
     }
   }
 }
@@ -1371,24 +1225,18 @@ pub enum ActionError {
   "secrets": {
     "keyring-password": {
       "description": "GNOME Keyring login password",
-      "action": {
-        "type": "unlock-keyring",
-        "collection": "login"
-      }
+      "action": ["gnome-keyring-daemon", "--unlock"],
+      "action_order": 10
     },
     "ssh-work": {
       "description": "Work SSH key passphrase",
-      "action": {
-        "type": "run-cmd",
-        "command": ["ssh-add", "/home/user/.ssh/id_work"]
-      }
+      "action": ["ssh-add", "/home/user/.ssh/id_work"],
+      "action_order": 20
     },
     "ssh-personal": {
       "description": "Personal SSH key passphrase",
-      "action": {
-        "type": "run-cmd",
-        "command": ["ssh-add", "/home/user/.ssh/id_personal"]
-      }
+      "action": ["ssh-add", "/home/user/.ssh/id_personal"],
+      "action_order": 20
     },
     "backup-encryption": {
       "description": "Backup encryption passphrase"
@@ -1397,7 +1245,7 @@ pub enum ActionError {
 }
 ```
 
-Note: The `backup-encryption` secret has no action - it's stored for manual retrieval via `secret get` but not auto-executed during `unlock`.
+Note: The `backup-encryption` secret has no action — it's stored for manual retrieval via `secret get` but not auto-executed during `unlock`.
 
 ## Future Considerations
 
@@ -1405,8 +1253,5 @@ Note: The `backup-encryption` secret has no action - it's stored for manual retr
 2. **Secret metadata**: Tags, categories for organizing secrets
 3. **Secret expiry**: Optional expiration dates with warnings
 4. **Audit log**: Track access and modifications
-5. **Secret sharing**: Shamir's secret sharing across multiple YubiKeys
-6. **Action ordering**: Explicit ordering field for action execution sequence
-7. **Parallel execution**: Optional `--parallel` flag for concurrent action execution
-8. **Action conditions**: Only run action if certain conditions are met (e.g., process not running)
-9. **D-Bus keyring unlock**: Use Secret Service API for non-login collections when interactive prompts are acceptable
+5. **Parallel execution**: Optional `--parallel` flag for concurrent action execution
+6. **Action conditions**: Only run action if certain conditions are met (e.g., process not running)

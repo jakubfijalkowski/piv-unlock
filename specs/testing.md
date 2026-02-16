@@ -461,9 +461,9 @@ fn test_full_secret_lifecycle_with_hardware() {
     let secret_id = "test-secret";
     let secret_value = b"super-secret-password-42";
     let version = 1u32;
-    let action = Some(SecretAction::UnlockKeyring { collection: "login".into() });
+    let action: Vec<String> = vec!["gnome-keyring-daemon".into(), "--unlock".into()];
     let encrypted_secret = crypto::encrypt_secret(
-        &master_key, secret_id, version, action.as_ref(), secret_value,
+        &master_key, secret_id, version, Some(&action), secret_value,
     ).expect("Failed to encrypt secret");
 
     // --- Simulate a new session: master key is gone, must decrypt from YubiKey ---
@@ -482,7 +482,7 @@ fn test_full_secret_lifecycle_with_hardware() {
 
     // 4. Decrypt the secret with the recovered master key
     let decrypted = crypto::decrypt_secret(
-        &recovered_mk, secret_id, version, action.as_ref(), &encrypted_secret,
+        &recovered_mk, secret_id, version, Some(&action), &encrypted_secret,
     ).expect("Failed to decrypt secret");
 
     assert_eq!(&decrypted[..], secret_value, "Recovered secret must match original");
@@ -602,7 +602,7 @@ fn test_secret_add_and_retrieve_with_real_yubikey() {
 
 ### 4. Action Execution
 
-Action execution tests verify the `unlock` workflow. These tests combine real YubiKey decryption with action execution. Since `gnome-keyring-daemon` may not be available in the test environment, keyring unlock tests verify the command spawning mechanism rather than actual keyring state.
+Action execution tests verify the `unlock` workflow. These tests combine real YubiKey decryption with action execution. Since action commands (like `gnome-keyring-daemon`) may not be available in the test environment, tests use simple commands like `cat` to verify the command spawning mechanism.
 
 #### 4.1 Run-Cmd Action with Secret on Stdin
 
@@ -614,16 +614,14 @@ fn test_run_cmd_action_receives_secret_on_stdin() {
     let piv = PivManager::with_config(test_harness::test_piv_config());
     let default_mgm = MgmKey::new(test_defaults::MGMT_KEY_BYTES).unwrap();
 
-    // Setup vault with a secret that has a run-cmd action
+    // Setup vault with a secret that has an action command
     let pubkey = piv.generate_key(&mut yubikey, &default_mgm).unwrap();
     let master_key = crypto::generate_master_key();
     let encrypted_mk = crypto::encrypt_for_pubkey(&master_key, &pubkey).unwrap();
 
     let secret_value = b"test-passphrase";
-    let action = SecretAction::RunCmd {
-        // Use `cat` to echo stdin to stdout — verifies the secret was passed correctly
-        command: vec!["cat".into()],
-    };
+    // Use `cat` to echo stdin to stdout — verifies the secret was passed correctly
+    let action: Vec<String> = vec!["cat".into()];
     let version = 1u32;
     let encrypted_secret = crypto::encrypt_secret(
         &master_key, "test-cmd", version, Some(&action), secret_value,
@@ -639,9 +637,9 @@ fn test_run_cmd_action_receives_secret_on_stdin() {
         &recovered_mk, "test-cmd", version, Some(&action), &encrypted_secret,
     ).unwrap();
 
-    // Execute the action
+    // Execute the action command
     let result = run_command_with_secret(
-        &["cat".to_string()],
+        &action,
         &recovered_secret,
     ).expect("Command execution failed");
 
@@ -775,7 +773,7 @@ The following scenarios require multiple YubiKeys or interactive prompts and can
 
 ### PIN Entry Flow
 
-**Prerequisite**: YubiKey with `PinPolicy::Once` (default).
+**Prerequisite**: YubiKey with `PinPolicy::Once`.
 
 1. Run: `piv-keyring-unlock unlock`
 2. Verify pinentry dialog appears

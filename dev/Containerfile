@@ -28,6 +28,7 @@ WORKDIR /home/dev
 ENV HOME=/home/dev
 ENV USER=dev
 ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
+ENV EDITOR=nvim
 
 # Rust toolchain
 RUN rustup default stable
