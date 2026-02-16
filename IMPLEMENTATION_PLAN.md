@@ -491,7 +491,7 @@ Make PIN/touch policy mandatory CLI flags (no defaults), collect management keys
 
 **Testing:** `cargo build` compiles. `cargo test` passes (unit tests use `_non_interactive` variants that don't call `collect_mgm_key`). Manual test: running `init` without piping a management key prompts on stderr.
 
-### [ ] Task 10.4: Change secret value collection to stdin; remove pinentry::get_secret()
+### [x] Task 10.4: Change secret value collection to stdin; remove pinentry::get_secret()
 
 **What to change:**
 

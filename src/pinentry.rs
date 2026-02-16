@@ -81,16 +81,13 @@ fn assuan_escape(s: &str) -> String {
 }
 
 /// Build the assuan command sequence for a pinentry session.
-fn build_commands(request: &PinRequest, confirm: bool) -> Vec<String> {
+fn build_commands(request: &PinRequest) -> Vec<String> {
     let mut cmds = Vec::new();
     cmds.push(format!("SETTITLE {}", assuan_escape(&request.title)));
     cmds.push(format!("SETDESC {}", assuan_escape(&request.description)));
     cmds.push(format!("SETPROMPT {}", assuan_escape(&request.prompt)));
     if let Some(ref err) = request.error {
         cmds.push(format!("SETERROR {}", assuan_escape(err)));
-    }
-    if confirm {
-        cmds.push("SETREPEAT".to_string());
     }
     cmds.push("GETPIN".to_string());
     cmds.push("BYE".to_string());
@@ -99,19 +96,8 @@ fn build_commands(request: &PinRequest, confirm: bool) -> Vec<String> {
 
 /// Collect a PIN from the user via pinentry.
 pub fn get_pin(request: &PinRequest) -> Result<Zeroizing<String>, PinentryError> {
-    run_pinentry(request, false)
-}
-
-/// Collect a secret from the user via pinentry, optionally with confirmation.
-#[allow(dead_code)]
-pub fn get_secret(request: &PinRequest, confirm: bool) -> Result<Zeroizing<String>, PinentryError> {
-    run_pinentry(request, confirm)
-}
-
-/// Run a pinentry session and return the collected value.
-fn run_pinentry(request: &PinRequest, confirm: bool) -> Result<Zeroizing<String>, PinentryError> {
     let pinentry_path = find_pinentry()?;
-    let commands = build_commands(request, confirm);
+    let commands = build_commands(request);
 
     let mut child = Command::new(&pinentry_path)
         .stdin(Stdio::piped())
@@ -219,7 +205,7 @@ mod tests {
             title: "YubiKey Auth".to_string(),
             error: None,
         };
-        let cmds = build_commands(&request, false);
+        let cmds = build_commands(&request);
         // SETTITLE, SETDESC, SETPROMPT, GETPIN, BYE = 5
         assert_eq!(cmds.len(), 5);
         assert_eq!(cmds[0], "SETTITLE YubiKey Auth");
@@ -237,27 +223,12 @@ mod tests {
             title: "YubiKey Auth".to_string(),
             error: Some("Wrong PIN, 2 attempts remaining".to_string()),
         };
-        let cmds = build_commands(&request, false);
+        let cmds = build_commands(&request);
         // SETTITLE, SETDESC, SETPROMPT, SETERROR, GETPIN, BYE = 6
         assert_eq!(cmds.len(), 6);
         assert_eq!(cmds[3], "SETERROR Wrong PIN, 2 attempts remaining");
         assert_eq!(cmds[4], "GETPIN");
         assert_eq!(cmds[5], "BYE");
-    }
-
-    #[test]
-    fn test_assuan_protocol_with_confirm() {
-        let request = PinRequest {
-            description: "Enter new secret".to_string(),
-            prompt: "Secret:".to_string(),
-            title: "New Secret".to_string(),
-            error: None,
-        };
-        let cmds = build_commands(&request, true);
-        // SETTITLE, SETDESC, SETPROMPT, SETREPEAT, GETPIN, BYE = 6
-        assert_eq!(cmds.len(), 6);
-        assert_eq!(cmds[3], "SETREPEAT");
-        assert_eq!(cmds[4], "GETPIN");
     }
 
     #[test]
@@ -268,7 +239,7 @@ mod tests {
             title: "Test".to_string(),
             error: None,
         };
-        let cmds = build_commands(&request, false);
+        let cmds = build_commands(&request);
         assert_eq!(cmds[1], "SETDESC 100%25 secure%0ANew line");
     }
 }
