@@ -411,7 +411,7 @@ Make PIN/touch policy mandatory CLI flags (no defaults), collect management keys
 
 **Testing:** `cargo build` compiles. `cargo test` passes. Integration tests (if run with `--features integration`) still pass since `generate_test_key` passes explicit policies.
 
-### [ ] Task 10.2: Make policies mandatory on init and device add; add to device add CLI
+### [x] Task 10.2: Make policies mandatory on init and device add; add to device add CLI
 
 **What to change:**
 

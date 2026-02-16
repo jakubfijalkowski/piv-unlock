@@ -6,7 +6,7 @@ use crate::crypto;
 use crate::piv::{PivConfig, PivManager};
 use crate::vault::{Device, Vault};
 
-use super::{MgmAlgorithmArg, PinPolicyArg, TouchPolicyArg};
+use super::{MgmAlgorithmArg, PinPolicyArg, TouchPolicyArg, to_pin_policy, to_touch_policy};
 
 /// Run the init command
 pub fn run(
@@ -133,22 +133,6 @@ pub fn run(
     );
 
     Ok(())
-}
-
-fn to_pin_policy(arg: &PinPolicyArg) -> yubikey::PinPolicy {
-    match arg {
-        PinPolicyArg::Never => yubikey::PinPolicy::Never,
-        PinPolicyArg::Once => yubikey::PinPolicy::Once,
-        PinPolicyArg::Always => yubikey::PinPolicy::Always,
-    }
-}
-
-fn to_touch_policy(arg: &TouchPolicyArg) -> yubikey::TouchPolicy {
-    match arg {
-        TouchPolicyArg::Never => yubikey::TouchPolicy::Never,
-        TouchPolicyArg::Always => yubikey::TouchPolicy::Always,
-        TouchPolicyArg::Cached => yubikey::TouchPolicy::Cached,
-    }
 }
 
 /// Non-interactive init for testing: skips all prompts

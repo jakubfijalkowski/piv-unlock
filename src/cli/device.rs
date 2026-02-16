@@ -7,6 +7,7 @@ use crate::crypto;
 use crate::crypto::types::MasterKey;
 use crate::piv::{PinPolicy, PivManager};
 use crate::vault::{Device, Vault};
+use super::{PinPolicyArg, TouchPolicyArg, to_pin_policy, to_touch_policy};
 
 /// Check if any enrolled connected device requires a PIN, and if so, collect it.
 ///
@@ -190,6 +191,8 @@ pub fn decrypt_master_key(
 pub fn run_add(
     vault_path: &Path,
     device_name: Option<&str>,
+    pin_policy: &PinPolicyArg,
+    touch_policy: &TouchPolicyArg,
     piv: &PivManager,
     pin: Option<&[u8]>,
 ) -> Result<()> {
@@ -237,12 +240,8 @@ pub fn run_add(
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
         let mgm_key = PivManager::get_default_mgm_key(&yubikey)
             .context("Failed to get default management key")?;
-        // Use same policies as the existing enrolled device's slot
-        let (pp, tp) = new_info
-            .slot_info
-            .as_ref()
-            .map(|si| (si.pin_policy, si.touch_policy))
-            .unwrap_or((yubikey::PinPolicy::Once, yubikey::TouchPolicy::Never));
+        let pp = to_pin_policy(pin_policy);
+        let tp = to_touch_policy(touch_policy);
         piv.generate_key(&mut yubikey, &mgm_key, pp, tp)
             .context("Failed to generate key")?
     };

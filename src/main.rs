@@ -53,11 +53,23 @@ fn run(cli: Cli) -> Result<()> {
             cli.touch_timeout,
         ),
         Commands::Device { subcommand } => match subcommand {
-            DeviceCommands::Add { name } => {
+            DeviceCommands::Add {
+                name,
+                ref pin_policy,
+                ref touch_policy,
+                mgm_algorithm: _,
+            } => {
                 let piv_mgr = make_piv_manager(touch_timeout);
                 let pin = cli::device::collect_pin_if_needed(&vault_path, &piv_mgr)?;
                 let pin_ref = pin.as_ref().map(|s| s.as_bytes());
-                cli::device::run_add(&vault_path, name.as_deref(), &piv_mgr, pin_ref)
+                cli::device::run_add(
+                    &vault_path,
+                    name.as_deref(),
+                    pin_policy,
+                    touch_policy,
+                    &piv_mgr,
+                    pin_ref,
+                )
             }
             DeviceCommands::List => cli::device::run_list(&vault_path),
             DeviceCommands::Remove { serial } => cli::device::run_remove(&vault_path, serial),

@@ -32,15 +32,15 @@ pub enum Commands {
     /// Create a new vault with the first YubiKey
     Init {
         /// PIN policy for the PIV slot
-        #[arg(long, default_value = "once")]
+        #[arg(long)]
         pin_policy: PinPolicyArg,
 
         /// Touch policy for the PIV slot
-        #[arg(long, default_value = "never")]
+        #[arg(long)]
         touch_policy: TouchPolicyArg,
 
         /// Management key algorithm
-        #[arg(long, default_value = "tdes")]
+        #[arg(long)]
         mgm_algorithm: MgmAlgorithmArg,
     },
 
@@ -76,6 +76,18 @@ pub enum DeviceCommands {
         /// Name for the device
         #[arg(long)]
         name: Option<String>,
+
+        /// PIN policy for the PIV slot
+        #[arg(long)]
+        pin_policy: PinPolicyArg,
+
+        /// Touch policy for the PIV slot
+        #[arg(long)]
+        touch_policy: TouchPolicyArg,
+
+        /// Management key algorithm
+        #[arg(long)]
+        mgm_algorithm: MgmAlgorithmArg,
     },
 
     /// List enrolled devices
@@ -155,6 +167,24 @@ pub enum MgmAlgorithmArg {
     Aes256,
 }
 
+/// Convert CLI pin policy arg to yubikey PinPolicy
+pub fn to_pin_policy(arg: &PinPolicyArg) -> yubikey::PinPolicy {
+    match arg {
+        PinPolicyArg::Never => yubikey::PinPolicy::Never,
+        PinPolicyArg::Once => yubikey::PinPolicy::Once,
+        PinPolicyArg::Always => yubikey::PinPolicy::Always,
+    }
+}
+
+/// Convert CLI touch policy arg to yubikey TouchPolicy
+pub fn to_touch_policy(arg: &TouchPolicyArg) -> yubikey::TouchPolicy {
+    match arg {
+        TouchPolicyArg::Never => yubikey::TouchPolicy::Never,
+        TouchPolicyArg::Always => yubikey::TouchPolicy::Always,
+        TouchPolicyArg::Cached => yubikey::TouchPolicy::Cached,
+    }
+}
+
 /// Initialize logging based on verbosity flag
 pub fn init_logging(verbose: bool) {
     let env = env_logger::Env::default().default_filter_or(if verbose { "info" } else { "error" });
@@ -169,28 +199,33 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn test_parse_init_defaults() {
-        let cli = Cli::parse_from(["piv-keyring-unlock", "init"]);
+    fn test_parse_init_requires_policies() {
+        // init without required policy args should fail
+        let result = Cli::try_parse_from(["piv-keyring-unlock", "init"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_init_with_policies() {
+        let cli = Cli::parse_from([
+            "piv-keyring-unlock",
+            "init",
+            "--pin-policy",
+            "always",
+            "--touch-policy",
+            "cached",
+            "--mgm-algorithm",
+            "aes256",
+        ]);
         match cli.command {
             Commands::Init {
                 pin_policy,
                 touch_policy,
                 mgm_algorithm,
             } => {
-                assert!(matches!(pin_policy, PinPolicyArg::Once));
-                assert!(matches!(touch_policy, TouchPolicyArg::Never));
-                assert!(matches!(mgm_algorithm, MgmAlgorithmArg::Tdes));
-            }
-            _ => panic!("expected Init command"),
-        }
-    }
-
-    #[test]
-    fn test_parse_init_custom_options() {
-        let cli = Cli::parse_from(["piv-keyring-unlock", "init", "--pin-policy", "always"]);
-        match cli.command {
-            Commands::Init { pin_policy, .. } => {
                 assert!(matches!(pin_policy, PinPolicyArg::Always));
+                assert!(matches!(touch_policy, TouchPolicyArg::Cached));
+                assert!(matches!(mgm_algorithm, MgmAlgorithmArg::Aes256));
             }
             _ => panic!("expected Init command"),
         }
@@ -206,6 +241,12 @@ mod tests {
             "--touch-timeout",
             "30",
             "init",
+            "--pin-policy",
+            "once",
+            "--touch-policy",
+            "never",
+            "--mgm-algorithm",
+            "tdes",
         ]);
         assert!(cli.verbose);
         assert_eq!(cli.vault_path, Some(PathBuf::from("/tmp/vault.json")));
@@ -214,15 +255,42 @@ mod tests {
 
     #[test]
     fn test_parse_device_add() {
-        let cli = Cli::parse_from(["piv-keyring-unlock", "device", "add", "--name", "My Key"]);
+        let cli = Cli::parse_from([
+            "piv-keyring-unlock",
+            "device",
+            "add",
+            "--name",
+            "My Key",
+            "--pin-policy",
+            "once",
+            "--touch-policy",
+            "never",
+            "--mgm-algorithm",
+            "tdes",
+        ]);
         match cli.command {
             Commands::Device {
-                subcommand: DeviceCommands::Add { name },
+                subcommand:
+                    DeviceCommands::Add {
+                        name,
+                        pin_policy,
+                        touch_policy,
+                        mgm_algorithm,
+                    },
             } => {
                 assert_eq!(name, Some("My Key".to_string()));
+                assert!(matches!(pin_policy, PinPolicyArg::Once));
+                assert!(matches!(touch_policy, TouchPolicyArg::Never));
+                assert!(matches!(mgm_algorithm, MgmAlgorithmArg::Tdes));
             }
             _ => panic!("expected Device Add command"),
         }
+    }
+
+    #[test]
+    fn test_parse_device_add_requires_policies() {
+        let result = Cli::try_parse_from(["piv-keyring-unlock", "device", "add"]);
+        assert!(result.is_err());
     }
 
     #[test]
