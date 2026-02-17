@@ -6,14 +6,13 @@ A CLI tool that uses YubiKey PIV smartcard operations to protect secrets (such a
 
 `piv-keyring-unlock` stores secrets in an encrypted vault file. Decryption requires a YubiKey to perform an ECDH key agreement in hardware -- the private key never leaves the YubiKey. Multiple YubiKeys can be enrolled, and multiple secrets can be stored, without combinatorial re-encryption (see [Security model](#security-model) below).
 
-A typical use case is automatic GNOME Keyring unlock at login: store your keyring password, configure an unlock action, and run `piv-keyring-unlock unlock` from a PAM session or login script.
+A typical use case is automatic GNOME Keyring unlock at login: store your keyring password with an unlock action, and run `piv-keyring-unlock unlock` from a PAM session or login script.
 
 ## Requirements
 
 - A YubiKey with PIV support (YubiKey 4, 5, or later)
 - Linux with `pcscd` running (PC/SC smart card daemon)
-- `pinentry` (from GnuPG) for secure PIN/secret entry
-- Optional: `gnome-keyring-daemon` for keyring unlock actions
+- `pinentry` (from GnuPG) for secure PIN entry
 - Optional: `notify-send` for touch-required desktop notifications
 
 ## Installation
@@ -25,32 +24,34 @@ cargo build --release
 cp target/release/piv-keyring-unlock ~/.local/bin/
 ```
 
+Or using the justfile recipe:
+
+```sh
+just install              # installs to ~/.local/bin
+just install /usr/local/bin   # custom prefix
+```
+
 ## Quick start
 
 ### 1. Initialize the vault with your first YubiKey
 
 ```sh
-piv-keyring-unlock init
+piv-keyring-unlock init --pin-policy once --touch-policy never --mgm-algorithm tdes
 ```
 
-This generates an ECC P-256 key pair on the YubiKey (slot R1), creates the vault, and encrypts a new master key to the device. You will be prompted for the YubiKey management key and PIN.
+This generates an ECC P-256 key pair on the YubiKey (slot R1), creates the vault, and encrypts a new master key to the device. You will be prompted for the YubiKey management key.
 
-### 2. Store a secret
+### 2. Store a secret with an unlock action
 
 ```sh
-piv-keyring-unlock secret add gnome-keyring --description "Login keyring password"
+piv-keyring-unlock secret add gnome-keyring \
+    --description "Login keyring password" \
+    -- gnome-keyring-daemon --unlock
 ```
 
-You will be prompted to enter the secret value via `pinentry`.
+You will be prompted to enter the secret value (via pinentry or hidden stdin). The action command after `--` will be executed during unlock, receiving the decrypted secret on stdin.
 
-### 3. Configure an unlock action
-
-```sh
-piv-keyring-unlock secret set-action gnome-keyring \
-    --action-type unlock-keyring --args login
-```
-
-### 4. Unlock
+### 3. Unlock
 
 ```sh
 piv-keyring-unlock unlock
@@ -58,10 +59,10 @@ piv-keyring-unlock unlock
 
 This decrypts all secrets (using the YubiKey for ECDH) and executes their configured actions in order. A PIN prompt appears if the PIN policy requires it.
 
-There is also a convenience shortcut for the common keyring-only case:
+To unlock a single secret by ID:
 
 ```sh
-piv-keyring-unlock unlock-keyring
+piv-keyring-unlock unlock gnome-keyring
 ```
 
 ## CLI reference
@@ -84,19 +85,22 @@ piv-keyring-unlock [OPTIONS] <COMMAND>
 
 Create a new vault and enroll the first YubiKey. Generates an ECC P-256 key in the PIV retired slot R1.
 
-| Option | Default | Description |
+| Option | Required | Description |
 |---|---|---|
-| `--pin-policy` | `once` | When PIN is required: `never`, `once` (per session), `always` |
-| `--touch-policy` | `never` | When physical touch is required: `never`, `always`, `cached` |
-| `--mgm-algorithm` | `tdes` | Management key algorithm: `tdes`, `aes128`, `aes192`, `aes256` |
+| `--pin-policy <POLICY>` | Yes | When PIN is required: `never`, `once` (per session), `always` |
+| `--touch-policy <POLICY>` | Yes | When physical touch is required: `never`, `always`, `cached` |
+| `--mgm-algorithm <ALG>` | Yes | Management key algorithm: `tdes`, `aes128`, `aes192`, `aes256` |
 
 #### `device add`
 
 Enroll an additional YubiKey. The master key is decrypted using an already-enrolled YubiKey, then re-encrypted to the new device.
 
-| Option | Description |
-|---|---|
-| `--name <NAME>` | Optional human-readable name for the device |
+| Option | Required | Description |
+|---|---|---|
+| `--name <NAME>` | No | Human-readable name for the device |
+| `--pin-policy <POLICY>` | Yes | When PIN is required: `never`, `once`, `always` |
+| `--touch-policy <POLICY>` | Yes | When physical touch is required: `never`, `always`, `cached` |
+| `--mgm-algorithm <ALG>` | Yes | Management key algorithm: `tdes`, `aes128`, `aes192`, `aes256` |
 
 #### `device list`
 
@@ -108,11 +112,13 @@ Remove an enrolled device by its serial number.
 
 #### `secret add <ID>`
 
-Add a new encrypted secret. The secret value is collected via `pinentry`.
+Add a new encrypted secret. The secret value is collected via pinentry (or hidden stdin when piped). If the secret ID already exists, it is updated with an incremented version.
 
 | Option | Description |
 |---|---|
-| `--description <DESC>` | Optional human-readable description |
+| `--description <DESC>` | Human-readable description (prompted if omitted) |
+| `--action-order <N>` | Execution order for unlock (lower runs first) |
+| `-- <CMD> [ARGS...]` | Action command to execute during unlock (receives secret on stdin) |
 
 #### `secret get <ID>`
 
@@ -120,57 +126,27 @@ Decrypt and display a secret value (requires YubiKey).
 
 #### `secret list`
 
-List all stored secrets with their IDs, descriptions, and action configuration.
+List all stored secrets with their IDs, descriptions, versions, and modification dates.
 
 #### `secret show <ID>`
 
-Show metadata for a single secret without decrypting it.
+Show metadata for a single secret without decrypting it (description, version, dates, action).
 
 #### `secret remove <ID>`
 
-Delete a secret from the vault.
+Delete a secret from the vault (with confirmation prompt).
 
-#### `secret set-action <ID>`
+#### `unlock [ID]`
 
-Configure what happens when a secret is unlocked.
-
-| Option | Description |
-|---|---|
-| `--action-type <TYPE>` | `unlock-keyring` or `run-cmd` |
-| `--args <ARGS>...` | For `unlock-keyring`: collection name. For `run-cmd`: command and arguments |
-| `--order <N>` | Execution order (lower runs first) |
-
-#### `unlock`
-
-Decrypt all secrets and execute their configured actions.
+Decrypt secrets and execute their configured actions. If `ID` is provided, only that secret's action is executed. If omitted, all secrets with actions are executed in order.
 
 | Option | Description |
 |---|---|
-| `--dry-run` | Show what would be executed without actually running actions |
-
-#### `unlock-keyring`
-
-Convenience shortcut: decrypt the `gnome-keyring` secret and unlock the keyring.
+| `--dry-run` | Show what would be executed without actually running actions (no YubiKey needed) |
 
 #### `rotate-master-key`
 
-Generate a new master key, re-encrypt all secrets with it, and re-encrypt the new master key to all enrolled devices.
-
-#### `piv status`
-
-Show PIV slot status for all connected YubiKeys.
-
-#### `piv test`
-
-Test ECDH decryption with an enrolled YubiKey.
-
-#### `piv change-pin`
-
-Change the PIN on a connected YubiKey.
-
-#### `piv change-mgm-key`
-
-Change the management key on a connected YubiKey.
+Generate a new master key, re-encrypt all secrets with it, and re-encrypt the new master key to all reachable enrolled devices. Devices that cannot be reached (not connected) are permanently removed from the vault.
 
 ### Exit codes
 
@@ -178,7 +154,7 @@ Change the management key on a connected YubiKey.
 |---|---|
 | 0 | Success |
 | 1 | General error |
-| 2 | CLI usage error |
+| 2 | CLI usage error (handled by clap) |
 
 ## Security model
 
@@ -228,7 +204,7 @@ AAD = secret_id || version (big-endian u32) || tag_byte || action_json
 This prevents:
 - **Ciphertext swapping:** Moving encrypted data from one secret ID to another fails authentication.
 - **Version rollback:** Replaying an older version's ciphertext against a newer version number fails.
-- **Action substitution:** Changing the action (e.g., from `unlock-keyring` to `run-cmd`) without re-encrypting fails authentication.
+- **Action substitution:** Changing the action command without re-encrypting fails authentication.
 
 ### Hardware-bound private keys
 
@@ -250,7 +226,7 @@ PIN and touch policies are set at key generation time and enforced by the YubiKe
 | PIN | `never`, `once`, `always` | Controls when PIN entry is required for ECDH. `once` requires PIN once per PIV session (after YubiKey insertion). |
 | Touch | `never`, `always`, `cached` | Controls when physical touch of the YubiKey is required. `cached` remembers touch for 15 seconds. |
 
-Default: PIN `once`, touch `never`.
+Policies are mandatory flags on `init` and `device add` -- there are no defaults.
 
 ### Memory protection
 
@@ -267,11 +243,11 @@ Default: PIN `once`, touch `never`.
 
 ### Secure input
 
-PINs and secret values are collected via `pinentry` (the GnuPG PIN entry tool), which provides a GUI or curses-based dialog. Secrets are never read from stdin or command-line arguments.
+PINs are collected via `pinentry` (the GnuPG PIN entry tool), which provides a GUI or curses-based dialog, with echo-disabled stdin as a fallback. Secret values are collected via hidden double-entry with confirmation (TTY) or read from stdin until EOF (pipe).
 
 ### Master key rotation
 
-The `rotate-master-key` command generates a fresh master key, re-encrypts all secrets, and re-encrypts the master key to all enrolled devices. The old master key ID is replaced, providing forward separation.
+The `rotate-master-key` command generates a fresh master key, re-encrypts all secrets, and re-encrypts the master key to all reachable enrolled devices. Devices that cannot be reached are permanently removed. The old master key ID is replaced, providing forward separation.
 
 ## Vault file format
 
@@ -304,10 +280,7 @@ The vault is stored as JSON at `~/.local/share/piv-keyring-unlock/vault.json`:
       "version": 1,
       "nonce": "<base64>",
       "ciphertext": "<base64>",
-      "action": {
-        "type": "unlock-keyring",
-        "collection": "login"
-      },
+      "action": ["gnome-keyring-daemon", "--unlock"],
       "action_order": 10
     }
   }
