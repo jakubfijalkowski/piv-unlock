@@ -1,8 +1,11 @@
 use anyhow::{Context, Result, bail};
-use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader, Read as _, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
+
+use crate::piv::{PinPolicy, PivManager};
+use crate::vault::Vault;
 
 /// Print a status message to stderr.
 pub fn status(msg: &str) {
@@ -360,6 +363,88 @@ pub fn collect_pin(request: &PinRequest) -> Result<Zeroizing<String>> {
             Ok(pin)
         }
     }
+}
+
+/// Collect a secret value from stdin.
+///
+/// TTY mode: hidden prompt with double-entry confirmation.
+/// Pipe mode: read all bytes until EOF, trim trailing newline.
+pub fn collect_secret_value() -> Result<Zeroizing<Vec<u8>>> {
+    let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
+
+    if is_tty {
+        let first = read_hidden("Enter secret value: ")?;
+        let second = read_hidden("Confirm secret value: ")?;
+
+        if *first != *second {
+            bail!("Secret values do not match.");
+        }
+
+        Ok(Zeroizing::new(first.as_bytes().to_vec()))
+    } else {
+        let mut buf = Vec::new();
+        io::stdin().read_to_end(&mut buf)?;
+
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+        }
+
+        if buf.is_empty() {
+            bail!("No secret value provided.");
+        }
+
+        Ok(Zeroizing::new(buf))
+    }
+}
+
+/// Collect a management key as hex input from stdin.
+///
+/// Prompts with read_hidden. Parses hex using PivManager::parse_mgm_key.
+pub fn collect_mgm_key(algorithm: yubikey::MgmAlgorithmId) -> Result<yubikey::MgmKey> {
+    let line = read_hidden("Enter management key (hex): ")?;
+    let trimmed = line.trim();
+
+    if trimmed.is_empty() {
+        bail!("Management key is required. No default is used.");
+    }
+
+    PivManager::parse_mgm_key(trimmed, algorithm).context("Invalid management key")
+}
+
+/// Check if any enrolled connected device requires a PIN, and if so, collect it.
+///
+/// Returns None if no PIN needed (all connected enrolled devices have PIN policy Never).
+pub fn collect_pin_if_needed(
+    vault_path: &Path,
+    piv: &PivManager,
+) -> Result<Option<Zeroizing<String>>> {
+    let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+    let connected = piv
+        .list_connected()
+        .context("Failed to list connected YubiKeys")?;
+
+    let needs_pin = vault.devices.iter().any(|enrolled| {
+        connected.iter().any(|yk| {
+            u32::from(yk.serial) == enrolled.serial
+                && yk
+                    .slot_info
+                    .as_ref()
+                    .is_none_or(|si| !matches!(si.pin_policy, PinPolicy::Never))
+        })
+    });
+
+    if !needs_pin {
+        return Ok(None);
+    }
+
+    let pin = collect_pin(&PinRequest {
+        title: "YubiKey PIN".to_string(),
+        description: "Enter the PIN for your YubiKey".to_string(),
+        prompt: "PIN: ".to_string(),
+        error: None,
+    })?;
+
+    Ok(Some(pin))
 }
 
 #[cfg(test)]

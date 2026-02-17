@@ -936,7 +936,7 @@ fn test_select_empty_items() {
 
 **Testing:** `cargo build` compiles. `cargo test` passes. All 5 pinentry unit tests pass in their new location in `ui.rs`. The `collect_pin` function compiles and the fallback chain works (tested manually or via the existing `test_pinentry_discovery` pattern).
 
-### [ ] Task 12.4: Add credential collection functions to ui.rs
+### [x] Task 12.4: Add credential collection functions to ui.rs
 
 **What to change:**
 
