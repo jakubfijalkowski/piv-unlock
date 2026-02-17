@@ -26,7 +26,7 @@ If you are reading this from inside the container, run cargo commands directly. 
 
 ## Project Overview
 
-`piv-keyring-unlock` is a CLI tool that uses YubiKey PIV smartcard operations to protect Gnome Keyring unlock secrets via a two-stage encryption scheme:
+`piv-unlock` is a CLI tool that uses YubiKey PIV smartcard operations to protect Gnome Keyring unlock secrets via a two-stage encryption scheme:
 
 1. **Master key layer:** A random AES-256 key encrypted via ECIES (ECC P-256 + HKDF-SHA256 + AES-256-GCM) to each enrolled YubiKey's public key
 2. **Secrets layer:** Individual secrets encrypted with the master key using AES-256-GCM with AAD binding
@@ -89,7 +89,7 @@ src/
 
 ### Key design details
 
-- **Vault location:** `~/.local/share/piv-keyring-unlock/vault.json` — stores enrolled devices (with per-device encrypted master key) and encrypted secrets.
+- **Vault location:** `~/.local/share/piv-unlock/vault.json` — stores enrolled devices (with per-device encrypted master key) and encrypted secrets.
 - **YubiKey slots:** R1 for production, R20 for integration tests.
 - **Policies:** PIN policy and touch policy are mandatory CLI flags on `init` and `device add` (no defaults).
 - **Action model:** Actions are plain command arrays (`Option<Vec<String>>`), specified via `-- cmd args` on `secret add`. No special-case action types.

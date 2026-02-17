@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 /// YubiKey PIV-based secret management for automatic keyring unlock
 #[derive(Parser, Debug)]
-#[command(name = "piv-keyring-unlock", version, about)]
+#[command(name = "piv-unlock", version, about)]
 pub struct Cli {
     /// Enable verbose logging to stderr
     #[arg(short, long, global = true)]
@@ -203,14 +203,14 @@ mod tests {
     #[test]
     fn test_parse_init_requires_policies() {
         // init without required policy args should fail
-        let result = Cli::try_parse_from(["piv-keyring-unlock", "init"]);
+        let result = Cli::try_parse_from(["piv-unlock", "init"]);
         assert!(result.is_err());
     }
 
     #[test]
     fn test_parse_init_with_policies() {
         let cli = Cli::parse_from([
-            "piv-keyring-unlock",
+            "piv-unlock",
             "init",
             "--pin-policy",
             "always",
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn test_parse_global_options() {
         let cli = Cli::parse_from([
-            "piv-keyring-unlock",
+            "piv-unlock",
             "-v",
             "--vault-path",
             "/tmp/vault.json",
@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn test_parse_device_add() {
         let cli = Cli::parse_from([
-            "piv-keyring-unlock",
+            "piv-unlock",
             "device",
             "add",
             "--name",
@@ -291,13 +291,13 @@ mod tests {
 
     #[test]
     fn test_parse_device_add_requires_policies() {
-        let result = Cli::try_parse_from(["piv-keyring-unlock", "device", "add"]);
+        let result = Cli::try_parse_from(["piv-unlock", "device", "add"]);
         assert!(result.is_err());
     }
 
     #[test]
     fn test_parse_device_remove() {
-        let cli = Cli::parse_from(["piv-keyring-unlock", "device", "remove", "12345678"]);
+        let cli = Cli::parse_from(["piv-unlock", "device", "remove", "12345678"]);
         match cli.command {
             Commands::Device {
                 subcommand: DeviceCommands::Remove { serial },
@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn test_parse_secret_add() {
         let cli = Cli::parse_from([
-            "piv-keyring-unlock",
+            "piv-unlock",
             "secret",
             "add",
             "my-secret",
@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn test_parse_secret_add_with_action() {
         let cli = Cli::parse_from([
-            "piv-keyring-unlock",
+            "piv-unlock",
             "secret",
             "add",
             "my-id",
@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn test_parse_unlock_dry_run() {
-        let cli = Cli::parse_from(["piv-keyring-unlock", "unlock", "--dry-run"]);
+        let cli = Cli::parse_from(["piv-unlock", "unlock", "--dry-run"]);
         match cli.command {
             Commands::Unlock { id, dry_run } => {
                 assert!(dry_run);
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn test_parse_unlock_single() {
-        let cli = Cli::parse_from(["piv-keyring-unlock", "unlock", "my-secret"]);
+        let cli = Cli::parse_from(["piv-unlock", "unlock", "my-secret"]);
         match cli.command {
             Commands::Unlock { id, dry_run } => {
                 assert_eq!(id, Some("my-secret".to_string()));

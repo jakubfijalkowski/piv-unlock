@@ -2,7 +2,7 @@
 
 ## Overview
 
-This specification describes the CLI layer of `piv-keyring-unlock` — argument parsing, error presentation, logging, and the top-level error handling strategy.
+This specification describes the CLI layer of `piv-unlock` — argument parsing, error presentation, logging, and the top-level error handling strategy.
 
 ## Dependencies
 
@@ -56,7 +56,7 @@ Logging uses the `log` crate facade with `env_logger` as the backend. Configurat
 
 **`--verbose` / `-v` flag:** Enables `info`-level logging to stderr. Log lines use env_logger's default format (level + target + message), visually distinguishing them from clean UI messages.
 
-**`RUST_LOG` environment variable:** For debugging, overrides the log level entirely. Example: `RUST_LOG=debug piv-keyring-unlock unlock`.
+**`RUST_LOG` environment variable:** For debugging, overrides the log level entirely. Example: `RUST_LOG=debug piv-unlock unlock`.
 
 ## Global CLI Options
 
@@ -65,7 +65,7 @@ These flags are available on all subcommands:
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--verbose` | `-v` | Enable info-level logging to stderr |
-| `--vault-path <PATH>` | | Override vault file location (default: `~/.local/share/piv-keyring-unlock/vault.json`) |
+| `--vault-path <PATH>` | | Override vault file location (default: `~/.local/share/piv-unlock/vault.json`) |
 | `--touch-timeout <SECS>` | | Override touch timeout in seconds (default: 15) |
 
 ## Exit Codes

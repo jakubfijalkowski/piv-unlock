@@ -25,7 +25,7 @@ test-integration:
 # Install the binary to a local path (default: ~/.local/bin)
 install prefix="~/.local/bin":
     cargo build --release
-    install -Dm755 target/release/piv-keyring-unlock {{ prefix }}/piv-keyring-unlock
+    install -Dm755 target/release/piv-unlock {{ prefix }}/piv-unlock
 
 # Remove the dev image and build artifacts
 clean:

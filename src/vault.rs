@@ -140,7 +140,7 @@ impl Vault {
         }
     }
 
-    /// Default vault file path: ~/.local/share/piv-keyring-unlock/vault.json
+    /// Default vault file path: ~/.local/share/piv-unlock/vault.json
     pub fn default_path() -> PathBuf {
         let data_dir = std::env::var("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -148,7 +148,7 @@ impl Vault {
                 let home = std::env::var("HOME").expect("HOME not set");
                 PathBuf::from(home).join(".local/share")
             });
-        data_dir.join("piv-keyring-unlock").join("vault.json")
+        data_dir.join("piv-unlock").join("vault.json")
     }
 
     /// Load vault from a specific path

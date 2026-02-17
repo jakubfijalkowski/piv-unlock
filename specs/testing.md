@@ -2,7 +2,7 @@
 
 ## Overview
 
-This specification describes the testing strategy for `piv-keyring-unlock`. The project uses a two-tier testing approach:
+This specification describes the testing strategy for `piv-unlock`. The project uses a two-tier testing approach:
 
 1. **Unit tests** — Pure software tests with no hardware dependency. Defined alongside each module in their respective specifications (`crypto-module.md`, `secret-management.md`, etc.). Run with `cargo test`.
 2. **Integration tests** — Tests against a real YubiKey device with factory-default credentials. Gated behind the `integration` Cargo feature flag. Run with `cargo test --features integration`.
@@ -827,11 +827,11 @@ The following scenarios require multiple YubiKeys or interactive prompts and can
 
 **Prerequisite**: Two YubiKeys in factory-default state.
 
-1. Initialize vault with first YubiKey: `piv-keyring-unlock init`
-2. Add a secret: `piv-keyring-unlock secret add test-secret`
-3. Enroll second YubiKey: `piv-keyring-unlock device add`
+1. Initialize vault with first YubiKey: `piv-unlock init`
+2. Add a secret: `piv-unlock secret add test-secret`
+3. Enroll second YubiKey: `piv-unlock device add`
 4. Remove first YubiKey physically
-5. Retrieve secret with second YubiKey: `piv-keyring-unlock secret get test-secret --show`
+5. Retrieve secret with second YubiKey: `piv-unlock secret get test-secret --show`
 6. Verify the secret value matches what was entered in step 2
 
 ### Master Key Rotation
@@ -839,15 +839,15 @@ The following scenarios require multiple YubiKeys or interactive prompts and can
 **Prerequisite**: Vault with at least one enrolled YubiKey and one stored secret.
 
 1. Note the current `master_key_id` in `vault.json`
-2. Run: `piv-keyring-unlock rotate-master-key`
+2. Run: `piv-unlock rotate-master-key`
 3. Verify `master_key_id` has changed in `vault.json`
-4. Verify secrets are still retrievable: `piv-keyring-unlock secret get <id> --show`
+4. Verify secrets are still retrievable: `piv-unlock secret get <id> --show`
 
 ### PIN Entry Flow
 
 **Prerequisite**: YubiKey with `PinPolicy::Once`.
 
-1. Run: `piv-keyring-unlock unlock`
+1. Run: `piv-unlock unlock`
 2. Verify pinentry dialog appears
 3. Enter correct PIN → verify unlock succeeds
 4. Run again → verify PIN is NOT re-requested (once-per-session behavior)
@@ -856,7 +856,7 @@ The following scenarios require multiple YubiKeys or interactive prompts and can
 
 **Prerequisite**: YubiKey with key generated using `--touch-policy always`.
 
-1. Run: `piv-keyring-unlock unlock`
+1. Run: `piv-unlock unlock`
 2. Verify desktop notification appears ("YubiKey Touch Required")
 3. Touch YubiKey → verify unlock succeeds
 4. Do NOT touch → verify timeout error after configured timeout
@@ -864,7 +864,7 @@ The following scenarios require multiple YubiKeys or interactive prompts and can
 ### Device Removal Warning
 
 1. Enroll two YubiKeys
-2. Remove one: `piv-keyring-unlock device remove <serial>`
+2. Remove one: `piv-unlock device remove <serial>`
 3. Verify warning about rotation is displayed
 4. Verify remaining YubiKey still works
 

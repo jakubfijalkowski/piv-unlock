@@ -826,7 +826,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "piv-keyring-unlock"
+name = "piv-unlock"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",

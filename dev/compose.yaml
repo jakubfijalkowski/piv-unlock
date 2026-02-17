@@ -6,7 +6,7 @@ services:
     build:
       context: ..
       dockerfile: dev/Containerfile
-    image: piv-keyring-unlock-dev
+    image: piv-unlock-dev
     userns_mode: keep-id
     init: true
     stdin_open: true

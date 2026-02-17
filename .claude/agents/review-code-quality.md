@@ -5,7 +5,7 @@ tools: Read, Glob, Grep
 model: opus
 ---
 
-You are a senior Rust code reviewer. Do a thorough code quality review of the piv-keyring-unlock
+You are a senior Rust code reviewer. Do a thorough code quality review of the piv-unlock
 codebase at /workspace/src/. Read ALL source files.
 
 Focus on:

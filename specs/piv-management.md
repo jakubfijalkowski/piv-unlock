@@ -64,7 +64,7 @@ This allows the system to:
 
 All device and secret data is stored in a single vault file. See `secret-management.md` for the full vault specification.
 
-Location: `~/.local/share/piv-keyring-unlock/vault.json`
+Location: `~/.local/share/piv-unlock/vault.json`
 
 Device entries in the vault contain:
 - Serial number (as key)
@@ -78,9 +78,9 @@ Device entries in the vault contain:
 This module does **not** expose any direct PIV CLI commands (no `piv status`, `piv test`, `piv change-pin`, `piv change-mgm-key`). This application is not a general-purpose YubiKey management tool. Users should use `ykman` for direct YubiKey administration tasks (status checks, PIN changes, management key changes, resets).
 
 Device enrollment and management commands are documented in `secret-management.md` under the `device` subcommand group:
-- `piv-keyring-unlock device add` - Enroll a new YubiKey
-- `piv-keyring-unlock device list` - List enrolled devices
-- `piv-keyring-unlock device remove <serial>` - Remove enrollment
+- `piv-unlock device add` - Enroll a new YubiKey
+- `piv-unlock device list` - List enrolled devices
+- `piv-unlock device remove <serial>` - Remove enrollment
 
 ### Key Generation Behavior
 
@@ -248,7 +248,7 @@ There is no `NotifyError` enum — the `Notifier` degrades gracefully by returni
 
 | Property | Value |
 |----------|-------|
-| App name | `piv-keyring-unlock` |
+| App name | `piv-unlock` |
 | Summary | `YubiKey Touch Required` |
 | Body | `Touch your YubiKey to unlock secrets` (or with device name) |
 | Icon | `security-high` |

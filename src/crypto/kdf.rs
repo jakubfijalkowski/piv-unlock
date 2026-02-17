@@ -4,7 +4,7 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 /// HKDF info string for domain separation
-const HKDF_INFO: &[u8] = b"piv-keyring-unlock-ecies-v1";
+const HKDF_INFO: &[u8] = b"piv-unlock-ecies-v1";
 
 /// Derive a 32-byte AES-256 key from shared secret bytes using HKDF-SHA256.
 ///

@@ -2,7 +2,7 @@
 
 ## Overview
 
-This specification describes how `piv-keyring-unlock` manages secrets using a two-stage encryption model. Secrets are encrypted with a master key, which is itself encrypted for each enrolled YubiKey. This allows adding/removing YubiKeys and modifying secrets independently.
+This specification describes how `piv-unlock` manages secrets using a two-stage encryption model. Secrets are encrypted with a master key, which is itself encrypted for each enrolled YubiKey. This allows adding/removing YubiKeys and modifying secrets independently.
 
 ## Goals
 
@@ -66,7 +66,7 @@ See `crypto-module.md` for detailed algorithm specifications. Summary:
 
 ### Vault File
 
-Location: `~/.local/share/piv-keyring-unlock/vault.json`
+Location: `~/.local/share/piv-unlock/vault.json`
 
 ```json
 {
@@ -167,7 +167,7 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 
 | Path | Mode | Rationale |
 |------|------|-----------|
-| `~/.local/share/piv-keyring-unlock/` | 0700 | User-only directory access |
+| `~/.local/share/piv-unlock/` | 0700 | User-only directory access |
 | `vault.json` | 0600 | Contains encrypted secrets |
 
 ### Atomic Write Semantics
@@ -187,7 +187,7 @@ All `DateTime<Utc>` fields are serialized using chrono's `to_rfc3339()` method, 
 
 ## CLI Commands
 
-### `piv-keyring-unlock init`
+### `piv-unlock init`
 
 Initialize a new vault with the first YubiKey.
 
@@ -202,7 +202,7 @@ Initialize a new vault with the first YubiKey.
 The `default` policy value is **not accepted**. Users must make an explicit choice.
 
 ```
-$ piv-keyring-unlock init --pin-policy once --touch-policy never
+$ piv-unlock init --pin-policy once --touch-policy never
 
 No vault found. Creating new vault...
 
@@ -223,12 +223,12 @@ Enter a name for this YubiKey: Primary YubiKey
 Generating master key...
 Encrypting master key for YubiKey...
 
-Vault created successfully at ~/.local/share/piv-keyring-unlock/vault.json
+Vault created successfully at ~/.local/share/piv-unlock/vault.json
 ```
 
 The management key is collected via interactive stdin prompt with hidden input (not echoed). Empty input is not accepted.
 
-### `piv-keyring-unlock secret add <ID> [OPTIONS] [-- <ACTION_CMD>...]`
+### `piv-unlock secret add <ID> [OPTIONS] [-- <ACTION_CMD>...]`
 
 Add or update a secret. The secret value is read from stdin. An optional action command can be specified after `--`.
 
@@ -247,7 +247,7 @@ Add or update a secret. The secret value is read from stdin. An optional action 
 - If stdin is piped: read all bytes until EOF silently (no prompt)
 
 ```
-$ piv-keyring-unlock secret add gnome-keyring --description "GNOME Keyring login password" --action-order 10 -- gnome-keyring-daemon --unlock
+$ piv-unlock secret add gnome-keyring --description "GNOME Keyring login password" --action-order 10 -- gnome-keyring-daemon --unlock
 
 Insert enrolled YubiKey to unlock vault.
 Found: Primary YubiKey (12345678)
@@ -264,7 +264,7 @@ Secret "gnome-keyring" added successfully.
 Piped input example:
 
 ```
-$ echo -n "my-password" | piv-keyring-unlock secret add gnome-keyring --description "GNOME Keyring login password" -- gnome-keyring-daemon --unlock
+$ echo -n "my-password" | piv-unlock secret add gnome-keyring --description "GNOME Keyring login password" -- gnome-keyring-daemon --unlock
 
 Insert enrolled YubiKey to unlock vault.
 Found: Primary YubiKey (12345678)
@@ -278,7 +278,7 @@ If a secret with the same ID already exists, its version is incremented and the 
 
 **To change a secret's action:** remove the secret with `secret remove`, then re-add it with the new action. There is no `set-action` command.
 
-### `piv-keyring-unlock secret get <ID>`
+### `piv-unlock secret get <ID>`
 
 Retrieve and display a secret value. The raw secret bytes are written to stdout.
 
@@ -286,7 +286,7 @@ Retrieve and display a secret value. The raw secret bytes are written to stdout.
 - `<ID>` - Secret identifier
 
 ```
-$ piv-keyring-unlock secret get gnome-keyring
+$ piv-unlock secret get gnome-keyring
 
 Insert enrolled YubiKey to unlock vault.
 Found: Primary YubiKey (12345678)
@@ -299,15 +299,15 @@ my-secret-password
 The output is the raw secret value followed by a newline. This supports piping to other commands:
 
 ```
-$ piv-keyring-unlock secret get gnome-keyring | some-command
+$ piv-unlock secret get gnome-keyring | some-command
 ```
 
-### `piv-keyring-unlock secret list`
+### `piv-unlock secret list`
 
 List all secrets (without decrypting).
 
 ```
-$ piv-keyring-unlock secret list
+$ piv-unlock secret list
 
 Secrets in vault:
   ID                  Description                  Modified
@@ -316,24 +316,24 @@ Secrets in vault:
   ssh/id_ed25519      SSH key passphrase           2026-01-18
 ```
 
-### `piv-keyring-unlock secret remove <ID>`
+### `piv-unlock secret remove <ID>`
 
 Remove a secret.
 
 ```
-$ piv-keyring-unlock secret remove ssh/id_ed25519
+$ piv-unlock secret remove ssh/id_ed25519
 
 Remove secret "ssh/id_ed25519"? [y/N]: y
 
 Secret removed.
 ```
 
-### `piv-keyring-unlock secret show <ID>`
+### `piv-unlock secret show <ID>`
 
 Show secret details including its action (without decrypting the secret value).
 
 ```
-$ piv-keyring-unlock secret show gnome-keyring
+$ piv-unlock secret show gnome-keyring
 
 Secret: gnome-keyring
   Description: GNOME Keyring login password
@@ -347,7 +347,7 @@ Secret: gnome-keyring
 For secrets without an action:
 
 ```
-$ piv-keyring-unlock secret show backup-encryption
+$ piv-unlock secret show backup-encryption
 
 Secret: backup-encryption
   Description: Backup encryption passphrase
@@ -357,7 +357,7 @@ Secret: backup-encryption
   Action: (none)
 ```
 
-### `piv-keyring-unlock device add`
+### `piv-unlock device add`
 
 Enroll a new YubiKey.
 
@@ -368,7 +368,7 @@ Enroll a new YubiKey.
 The `default` policy value is **not accepted**. Users must make an explicit choice.
 
 ```
-$ piv-keyring-unlock device add --pin-policy once --touch-policy never
+$ piv-unlock device add --pin-policy once --touch-policy never
 
 Insert enrolled YubiKey to unlock vault.
 Found: Primary YubiKey (12345678)
@@ -391,12 +391,12 @@ Done! YubiKey "Backup YubiKey" (87654321) enrolled.
 
 The management key is collected via interactive stdin prompt with hidden input. Empty input is not accepted.
 
-### `piv-keyring-unlock device list`
+### `piv-unlock device list`
 
 List enrolled devices.
 
 ```
-$ piv-keyring-unlock device list
+$ piv-unlock device list
 
 Enrolled YubiKeys:
   Serial      Name             Enrolled
@@ -405,12 +405,12 @@ Enrolled YubiKeys:
   87654321    Backup YubiKey   2026-01-18
 ```
 
-### `piv-keyring-unlock device remove <serial>`
+### `piv-unlock device remove <serial>`
 
 Remove a YubiKey enrollment.
 
 ```
-$ piv-keyring-unlock device remove 87654321
+$ piv-unlock device remove 87654321
 
 Remove device 87654321 from vault? [y/N]: y
 
@@ -427,12 +427,12 @@ Type 'yes' to confirm removal: yes
 Device 87654321 removed from vault.
 ```
 
-### `piv-keyring-unlock rotate-master-key`
+### `piv-unlock rotate-master-key`
 
 Rotate the master key (re-encrypts everything).
 
 ```
-$ piv-keyring-unlock rotate-master-key
+$ piv-unlock rotate-master-key
 
 Decrypting master key...
 Generating new master key...
@@ -451,7 +451,7 @@ The rotation command does **not** prompt for confirmation. It decrypts the maste
 
 Unreachable devices are permanently removed. To re-enroll them, use `device add` after rotation completes.
 
-### `piv-keyring-unlock unlock`
+### `piv-unlock unlock`
 
 Execute all configured actions by decrypting their secrets.
 
@@ -459,7 +459,7 @@ Execute all configured actions by decrypting their secrets.
 - `--dry-run` - Show what would be executed without actually running anything
 
 ```
-$ piv-keyring-unlock unlock
+$ piv-unlock unlock
 
 Found: Primary YubiKey (12345678)
 PIN Policy: Once
@@ -481,7 +481,7 @@ Unlock complete: 2 succeeded, 0 failed
 **Dry-run mode:**
 
 ```
-$ piv-keyring-unlock unlock --dry-run
+$ piv-unlock unlock --dry-run
 
 Dry run - the following actions would be executed:
 
@@ -499,7 +499,7 @@ Dry run - the following actions would be executed:
 
 **Error handling**: Failures are logged but do not stop execution of remaining actions (silent failure + log pattern).
 
-### `piv-keyring-unlock unlock <ID>`
+### `piv-unlock unlock <ID>`
 
 Execute the action for a single secret by decrypting it.
 
@@ -509,7 +509,7 @@ Execute the action for a single secret by decrypting it.
 The secret must have an action configured. If it does not, the command errors.
 
 ```
-$ piv-keyring-unlock unlock gnome-keyring
+$ piv-unlock unlock gnome-keyring
 
 Found: Primary YubiKey (12345678)
 PIN Policy: Once
@@ -524,7 +524,7 @@ Executing: gnome-keyring-daemon --unlock
 If the secret has no action:
 
 ```
-$ piv-keyring-unlock unlock backup-encryption
+$ piv-unlock unlock backup-encryption
 
 Error: Secret "backup-encryption" has no action configured.
 Use 'secret get' to retrieve the value, or add an action by re-adding the secret.
@@ -755,7 +755,7 @@ The input is read as a UTF-8 string, trimmed of the trailing newline, and stored
 When stdin is not a TTY (piped or redirected), the application reads all bytes from stdin until EOF:
 
 ```
-$ echo -n "my-password" | piv-keyring-unlock secret add my-secret
+$ echo -n "my-password" | piv-unlock secret add my-secret
 ```
 
 No prompt is displayed. No confirmation is requested. The raw bytes (up to EOF) are used as the secret value.
@@ -1095,7 +1095,7 @@ impl ActionExecutor {
 - The secret value is followed by a newline then EOF (stdin close)
 
 **Command Execution:**
-- Commands run with the same privileges as `piv-keyring-unlock`
+- Commands run with the same privileges as `piv-unlock`
 - Stdout is discarded; stderr is captured for error reporting
 - No shell interpretation - commands are executed directly via `execve()`
 - Command arguments are passed as-is (no template substitution or shell expansion)

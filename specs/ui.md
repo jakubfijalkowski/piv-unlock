@@ -2,7 +2,7 @@
 
 ## Overview
 
-The user interaction (UI) subsystem centralizes all user-facing I/O in `piv-keyring-unlock` into a single module. It replaces scattered `eprint!`/`eprintln!`/`io::stdin()` calls across the CLI layer with a cohesive set of free functions that handle:
+The user interaction (UI) subsystem centralizes all user-facing I/O in `piv-unlock` into a single module. It replaces scattered `eprint!`/`eprintln!`/`io::stdin()` calls across the CLI layer with a cohesive set of free functions that handle:
 
 - **Output**: Status messages, warnings, and progress indicators to stderr
 - **Input**: Line prompts, hidden input (echo-disabled), confirmations, and numbered menu selection

@@ -35,7 +35,7 @@ impl Notifier {
             .args([
                 "--urgency=critical",
                 "--icon=security-high",
-                "--app-name=piv-keyring-unlock",
+                "--app-name=piv-unlock",
                 summary,
                 &body,
             ])

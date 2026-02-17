@@ -5,7 +5,7 @@ tools: Read, Glob, Grep
 model: opus
 ---
 
-You are a systems security engineer doing a soundness review of piv-keyring-unlock, a CLI tool
+You are a systems security engineer doing a soundness review of piv-unlock, a CLI tool
 that protects GNOME Keyring secrets using YubiKey PIV smartcard operations. The codebase is at
 /workspace/src/. Read ALL source files.
 

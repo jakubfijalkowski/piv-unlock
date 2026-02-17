@@ -1,12 +1,12 @@
-# piv-keyring-unlock
+# piv-unlock
 
 A CLI tool that uses YubiKey PIV smartcard operations to protect secrets (such as GNOME Keyring unlock passwords) via hardware-bound encryption. Secrets are encrypted so that only a physically present, enrolled YubiKey can decrypt them.
 
 ## How it works
 
-`piv-keyring-unlock` stores secrets in an encrypted vault file. Decryption requires a YubiKey to perform an ECDH key agreement in hardware -- the private key never leaves the YubiKey. Multiple YubiKeys can be enrolled, and multiple secrets can be stored, without combinatorial re-encryption (see [Security model](#security-model) below).
+`piv-unlock` stores secrets in an encrypted vault file. Decryption requires a YubiKey to perform an ECDH key agreement in hardware -- the private key never leaves the YubiKey. Multiple YubiKeys can be enrolled, and multiple secrets can be stored, without combinatorial re-encryption (see [Security model](#security-model) below).
 
-A typical use case is automatic GNOME Keyring unlock at login: store your keyring password with an unlock action, and run `piv-keyring-unlock unlock` from a PAM session or login script.
+A typical use case is automatic GNOME Keyring unlock at login: store your keyring password with an unlock action, and run `piv-unlock unlock` from a PAM session or login script.
 
 ## Requirements
 
@@ -21,7 +21,7 @@ Build from source (requires Rust 1.85+):
 
 ```sh
 cargo build --release
-cp target/release/piv-keyring-unlock ~/.local/bin/
+cp target/release/piv-unlock ~/.local/bin/
 ```
 
 Or using the justfile recipe:
@@ -36,7 +36,7 @@ just install /usr/local/bin   # custom prefix
 ### 1. Initialize the vault with your first YubiKey
 
 ```sh
-piv-keyring-unlock init --pin-policy once --touch-policy never --mgm-algorithm tdes
+piv-unlock init --pin-policy once --touch-policy never --mgm-algorithm tdes
 ```
 
 This generates an ECC P-256 key pair on the YubiKey (slot R1), creates the vault, and encrypts a new master key to the device. You will be prompted for the YubiKey management key.
@@ -44,7 +44,7 @@ This generates an ECC P-256 key pair on the YubiKey (slot R1), creates the vault
 ### 2. Store a secret with an unlock action
 
 ```sh
-piv-keyring-unlock secret add gnome-keyring \
+piv-unlock secret add gnome-keyring \
     --description "Login keyring password" \
     -- gnome-keyring-daemon --unlock
 ```
@@ -54,7 +54,7 @@ You will be prompted to enter the secret value (via pinentry or hidden stdin). T
 ### 3. Unlock
 
 ```sh
-piv-keyring-unlock unlock
+piv-unlock unlock
 ```
 
 This decrypts all secrets (using the YubiKey for ECDH) and executes their configured actions in order. A PIN prompt appears if the PIN policy requires it.
@@ -62,13 +62,13 @@ This decrypts all secrets (using the YubiKey for ECDH) and executes their config
 To unlock a single secret by ID:
 
 ```sh
-piv-keyring-unlock unlock gnome-keyring
+piv-unlock unlock gnome-keyring
 ```
 
 ## CLI reference
 
 ```
-piv-keyring-unlock [OPTIONS] <COMMAND>
+piv-unlock [OPTIONS] <COMMAND>
 ```
 
 ### Global options
@@ -76,7 +76,7 @@ piv-keyring-unlock [OPTIONS] <COMMAND>
 | Option | Description |
 |---|---|
 | `-v, --verbose` | Enable info-level logging to stderr |
-| `--vault-path <PATH>` | Override vault file location (default: `~/.local/share/piv-keyring-unlock/vault.json`) |
+| `--vault-path <PATH>` | Override vault file location (default: `~/.local/share/piv-unlock/vault.json`) |
 | `--touch-timeout <SECS>` | Override touch timeout in seconds (default: 15) |
 
 ### Commands
@@ -186,7 +186,7 @@ The vault uses a two-layer encryption scheme that decouples device management fr
 
 - Elliptic curve: NIST P-256 (secp256r1)
 - Key agreement: ECDH with an ephemeral key pair
-- KDF: HKDF-SHA256 with info string `piv-keyring-unlock-ecies-v1`
+- KDF: HKDF-SHA256 with info string `piv-unlock-ecies-v1`
 - Symmetric cipher: AES-256-GCM with a random 96-bit nonce
 
 Each device stores its own encrypted copy of the master key. Adding or removing a YubiKey only requires encrypting/deleting that device's copy -- no secrets need re-encryption.
@@ -251,7 +251,7 @@ The `rotate-master-key` command generates a fresh master key, re-encrypts all se
 
 ## Vault file format
 
-The vault is stored as JSON at `~/.local/share/piv-keyring-unlock/vault.json`:
+The vault is stored as JSON at `~/.local/share/piv-unlock/vault.json`:
 
 ```json
 {

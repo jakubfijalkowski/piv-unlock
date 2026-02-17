@@ -1,6 +1,6 @@
 # Crypto Module Specification
 
-This specification describes the cryptographic module for `piv-keyring-unlock`. The module implements ECIES (Elliptic Curve Integrated Encryption Scheme) for master key encryption and AES-256-GCM for secret encryption, providing the complete two-stage encryption model.
+This specification describes the cryptographic module for `piv-unlock`. The module implements ECIES (Elliptic Curve Integrated Encryption Scheme) for master key encryption and AES-256-GCM for secret encryption, providing the complete two-stage encryption model.
 
 ## Overview
 
@@ -161,7 +161,7 @@ pub enum CryptoError {
 | Key Agreement | ECDH (ephemeral-static) | Fresh ephemeral key per encryption |
 | KDF | HKDF-SHA256 | RFC 5869 compliant, secure extraction and expansion |
 | HKDF Salt | None (zero-length) | Simplified, security margin from info parameter |
-| HKDF Info | `b"piv-keyring-unlock-ecies-v1"` | Domain separation, versioning |
+| HKDF Info | `b"piv-unlock-ecies-v1"` | Domain separation, versioning |
 | Symmetric | AES-256-GCM | AEAD with 128-bit authentication tag |
 | Nonce | Random 12 bytes | Standard AES-GCM nonce size |
 | Pubkey Format | Uncompressed SEC1 (65 bytes) | Wider compatibility, easier debugging |
@@ -185,7 +185,7 @@ pub enum CryptoError {
 │  3. Derive AES key using HKDF-SHA256                                 │
 │     aes_key = HKDF-Expand(                                           │
 │         prk = HKDF-Extract(salt=None, ikm=shared_secret),            │
-│         info = b"piv-keyring-unlock-ecies-v1",                       │
+│         info = b"piv-unlock-ecies-v1",                       │
 │         len = 32                                                     │
 │     )                                                                │
 │                                                                      │
@@ -226,7 +226,7 @@ pub enum CryptoError {
 │  1. Derive AES key using HKDF-SHA256                                 │
 │     aes_key = HKDF-Expand(                                           │
 │         prk = HKDF-Extract(salt=None, ikm=shared_secret),            │
-│         info = b"piv-keyring-unlock-ecies-v1",                       │
+│         info = b"piv-unlock-ecies-v1",                       │
 │         len = 32                                                     │
 │     )                                                                │
 │                                                                      │

@@ -2,14 +2,14 @@
 
 ## Overview
 
-A podman-based development environment that sandboxes the build process of `piv-keyring-unlock`, provides access to the host's YubiKey PIV subsystem via pcscd socket forwarding, and supports running multiple concurrent Claude Code instances against the same repository checkout.
+A podman-based development environment that sandboxes the build process of `piv-unlock`, provides access to the host's YubiKey PIV subsystem via pcscd socket forwarding, and supports running multiple concurrent Claude Code instances against the same repository checkout.
 
 All development infrastructure files live in the `dev/` directory within the repository. Container orchestration is handled by podman-compose, with a justfile at the repository root providing the developer-facing interface.
 
 ## File Layout
 
 ```
-piv-keyring-unlock/
+piv-unlock/
 ├── justfile                # Developer command interface (repository root)
 └── dev/
     ├── Containerfile       # Podman image definition
@@ -227,7 +227,7 @@ services:
     build:
       context: ..
       dockerfile: dev/Containerfile
-    image: piv-keyring-unlock-dev
+    image: piv-unlock-dev
     userns_mode: keep-id
     init: true
     stdin_open: true
@@ -465,7 +465,7 @@ Builds a release binary and installs it to a local path (default: `~/.local/bin`
 ```just
 install prefix="~/.local/bin":
     cargo build --release
-    install -Dm755 target/release/piv-keyring-unlock {{ prefix }}/piv-keyring-unlock
+    install -Dm755 target/release/piv-unlock {{ prefix }}/piv-unlock
 ```
 
 The `prefix` parameter defaults to `~/.local/bin` but can be overridden: `just install /usr/local/bin`. Note: this recipe runs `cargo build --release` directly (not inside the container), so it requires a Rust toolchain on the host.
@@ -512,7 +512,7 @@ test-integration:
 # Install the binary to a local path (default: ~/.local/bin)
 install prefix="~/.local/bin":
     cargo build --release
-    install -Dm755 target/release/piv-keyring-unlock {{ prefix }}/piv-keyring-unlock
+    install -Dm755 target/release/piv-unlock {{ prefix }}/piv-unlock
 
 # Remove the dev image and build artifacts
 clean:
