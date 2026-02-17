@@ -1193,7 +1193,7 @@ fn test_select_empty_items() {
 
 **Testing:** `cargo build` compiles. `cargo test` passes. All device unit tests still pass (`test_device_list_format`, `test_device_remove_updates_vault`, `test_device_remove_nonexistent`).
 
-### [ ] Task 12.7: Migrate cli/secret.rs to use ui:: functions
+### [x] Task 12.7: Migrate cli/secret.rs to use ui:: functions
 
 **What to change:**
 

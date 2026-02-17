@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail};
-use std::io::{self, BufRead, Read as _, Write};
+use std::io::{self, Write};
 use std::path::Path;
-use zeroize::Zeroizing;
 
 use crate::crypto;
 use crate::crypto::types::EncryptedSecret;
@@ -22,72 +21,6 @@ fn action_json(action: Option<&Vec<String>>) -> Result<Option<String>> {
     }
 }
 
-/// Collect secret value from stdin.
-///
-/// TTY mode: hidden prompt with double-entry confirmation.
-/// Pipe mode: read all bytes until EOF.
-fn collect_secret_value() -> Result<Zeroizing<Vec<u8>>> {
-    let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
-
-    if is_tty {
-        // TTY mode: prompt with hidden input + confirmation
-        let first = read_secret_line("Enter secret value: ")?;
-        let second = read_secret_line("Confirm secret value: ")?;
-
-        if first != second {
-            bail!("Secret values do not match.");
-        }
-
-        Ok(Zeroizing::new(first.into_bytes()))
-    } else {
-        // Pipe mode: read all bytes until EOF
-        let mut buf = Vec::new();
-        io::stdin().read_to_end(&mut buf)?;
-
-        // Trim single trailing newline if present
-        if buf.last() == Some(&b'\n') {
-            buf.pop();
-        }
-
-        if buf.is_empty() {
-            bail!("No secret value provided.");
-        }
-
-        Ok(Zeroizing::new(buf))
-    }
-}
-
-/// Read a line from stdin with echo disabled, prompting on stderr.
-fn read_secret_line(prompt: &str) -> Result<String> {
-    use std::mem::MaybeUninit;
-
-    eprint!("{prompt}");
-    io::stderr().flush()?;
-
-    unsafe {
-        let mut old_termios = MaybeUninit::zeroed().assume_init();
-        if libc::tcgetattr(libc::STDIN_FILENO, &mut old_termios) != 0 {
-            // Fallback to regular read
-            let stdin = io::stdin();
-            let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-            eprintln!();
-            return Ok(line);
-        }
-
-        let mut new_termios = old_termios;
-        new_termios.c_lflag &= !libc::ECHO;
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &new_termios);
-
-        let stdin = io::stdin();
-        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &old_termios);
-        eprintln!(); // newline after hidden input
-
-        Ok(line)
-    }
-}
-
 /// Run the secret add command
 pub fn run_add(
     vault_path: &Path,
@@ -101,16 +34,16 @@ pub fn run_add(
     let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     // Decrypt master key
-    eprintln!("Decrypting master key...");
+    crate::ui::status("Decrypting master key...");
     let master_key = decrypt_master_key(&vault, piv, pin)?;
 
     // Determine version (new or update)
     let version = if let Some(existing) = vault.secrets.get(id) {
-        eprintln!(
+        crate::ui::status(&format!(
             "Secret '{}' already exists, updating (version {})...",
             id,
             existing.version + 1
-        );
+        ));
         existing.version + 1
     } else {
         1
@@ -120,20 +53,11 @@ pub fn run_add(
     let desc = if let Some(d) = description {
         d.to_string()
     } else {
-        eprint!("Description: ");
-        io::stderr().flush()?;
-        let stdin = io::stdin();
-        stdin
-            .lock()
-            .lines()
-            .next()
-            .unwrap_or(Ok(String::new()))?
-            .trim()
-            .to_string()
+        crate::ui::prompt_line("Description: ", None)?
     };
 
     // Get secret value from stdin
-    let secret_value = collect_secret_value()
+    let secret_value = crate::ui::collect_secret_value()
         .context("Failed to read secret value")?;
 
     // Determine action: new action_cmd takes priority, otherwise preserve existing
@@ -181,7 +105,7 @@ pub fn run_add(
     vault.modified_at = chrono::Utc::now();
     vault.save_to(vault_path).context("Failed to save vault")?;
 
-    eprintln!("Secret '{}' saved (version {}).", id, version);
+    crate::ui::status(&format!("Secret '{}' saved (version {}).", id, version));
     Ok(())
 }
 
@@ -265,7 +189,6 @@ pub fn run_get(vault_path: &Path, id: &str, piv: &PivManager, pin: Option<&[u8]>
             .context("Failed to decrypt secret")?;
 
     // Output raw bytes to stdout (preserves binary secrets and supports piping)
-    use std::io::Write as _;
     io::stdout().write_all(&decrypted)?;
     io::stdout().write_all(b"\n")?;
 
@@ -346,12 +269,7 @@ pub fn run_remove(vault_path: &Path, id: &str) -> Result<()> {
         bail!("Secret '{}' not found in vault.", id);
     }
 
-    eprint!("Remove secret '{}'? [y/N]: ", id);
-    io::stderr().flush()?;
-
-    let stdin = io::stdin();
-    let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-    if !line.trim().eq_ignore_ascii_case("y") {
+    if !crate::ui::confirm(&format!("Remove secret '{}'? [y/N]: ", id), false)? {
         bail!("Removal cancelled.");
     }
 
@@ -359,7 +277,7 @@ pub fn run_remove(vault_path: &Path, id: &str) -> Result<()> {
     vault.modified_at = chrono::Utc::now();
     vault.save_to(vault_path).context("Failed to save vault")?;
 
-    eprintln!("Secret '{}' removed.", id);
+    crate::ui::status(&format!("Secret '{}' removed.", id));
     Ok(())
 }
 
