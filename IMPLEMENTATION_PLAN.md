@@ -594,7 +594,7 @@ Completed:
 
 Centralize all user-facing I/O into a single `src/ui.rs` module per `specs/ui.md`. This replaces scattered `eprint!`/`eprintln!`/`io::stdin()` calls across the CLI layer with a cohesive set of free functions. The `pinentry.rs` module is absorbed into `ui.rs`. Existing `_non_interactive` test helpers are preserved since there is no DI mechanism.
 
-### [ ] Task 12.1: Create ui.rs with output functions and init_logging
+### [x] Task 12.1: Create ui.rs with output functions and init_logging
 
 **What to change:**
 

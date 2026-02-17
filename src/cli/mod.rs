@@ -196,11 +196,9 @@ pub fn to_mgm_algorithm(arg: &MgmAlgorithmArg) -> yubikey::MgmAlgorithmId {
 }
 
 /// Initialize logging based on verbosity flag
+/// Re-export from ui module — to be removed in Task 12.9
 pub fn init_logging(verbose: bool) {
-    let env = env_logger::Env::default().default_filter_or(if verbose { "info" } else { "error" });
-    env_logger::Builder::from_env(env)
-        .format_timestamp(None)
-        .init();
+    crate::ui::init_logging(verbose);
 }
 
 #[cfg(test)]

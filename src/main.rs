@@ -5,6 +5,7 @@ mod memory;
 mod notify;
 mod pinentry;
 mod piv;
+mod ui;
 mod vault;
 
 use anyhow::Result;
@@ -13,7 +14,7 @@ use cli::{Cli, Commands, DeviceCommands, SecretCommands};
 
 fn main() {
     let cli = Cli::parse();
-    cli::init_logging(cli.verbose);
+    ui::init_logging(cli.verbose);
     memory::init_memory_protection();
 
     if let Err(e) = run(cli) {
