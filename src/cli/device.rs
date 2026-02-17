@@ -1,112 +1,22 @@
 use anyhow::{Context, Result, bail};
-use std::io::{self, BufRead, Write};
 use std::path::Path;
 use zeroize::Zeroizing;
 
 use crate::crypto;
 use crate::crypto::types::MasterKey;
-use crate::piv::{PinPolicy, PivManager};
+use crate::piv::PivManager;
 use crate::vault::{Device, Vault};
 use super::{MgmAlgorithmArg, PinPolicyArg, TouchPolicyArg, to_mgm_algorithm, to_pin_policy, to_touch_policy};
 
 /// Check if any enrolled connected device requires a PIN, and if so, collect it.
 ///
-/// Checks the PIN policy of connected enrolled devices. If any requires a PIN
-/// (policy other than `Never`), collects it via pinentry with a stdin fallback.
-///
-/// Returns `None` if no PIN is needed.
+/// Delegates to `ui::collect_pin_if_needed()`.
+/// This wrapper will be removed in Task 12.8 when main.rs calls ui:: directly.
 pub fn collect_pin_if_needed(
     vault_path: &Path,
     piv: &PivManager,
 ) -> Result<Option<Zeroizing<String>>> {
-    let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
-    let connected = piv
-        .list_connected()
-        .context("Failed to list connected YubiKeys")?;
-
-    // Check if any enrolled connected device requires PIN
-    let needs_pin = vault.devices.iter().any(|enrolled| {
-        connected.iter().any(|yk| {
-            u32::from(yk.serial) == enrolled.serial
-                && yk
-                    .slot_info
-                    .as_ref()
-                    .is_none_or(|si| !matches!(si.pin_policy, PinPolicy::Never))
-        })
-    });
-
-    if !needs_pin {
-        return Ok(None);
-    }
-
-    let pin = crate::ui::collect_pin(&crate::ui::PinRequest {
-        title: "YubiKey PIN".to_string(),
-        description: "Enter the PIN for your YubiKey".to_string(),
-        prompt: "PIN: ".to_string(),
-        error: None,
-    })?;
-
-    Ok(Some(pin))
-}
-
-/// Collect management key from stdin as hex input.
-///
-/// In TTY mode: prompt on stderr with hidden input.
-/// In pipe mode: read a line from stdin.
-///
-/// The `algorithm` parameter determines how the hex input is parsed
-/// (expected key length and algorithm tag). It comes from the
-/// `--mgm-algorithm` CLI flag.
-pub fn collect_mgm_key(
-    algorithm: yubikey::MgmAlgorithmId,
-) -> Result<yubikey::MgmKey> {
-    let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
-
-    eprint!("Enter management key (hex): ");
-    io::stderr().flush()?;
-
-    let line = if is_tty {
-        read_line_hidden()?
-    } else {
-        let stdin = io::stdin();
-        stdin.lock().lines().next().unwrap_or(Ok(String::new()))?
-    };
-
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        bail!("Management key is required. No default is used.");
-    }
-
-    PivManager::parse_mgm_key(trimmed, algorithm)
-        .context("Invalid management key")
-}
-
-/// Read a line from stdin with echo disabled (for TTY input).
-fn read_line_hidden() -> Result<String> {
-    use std::mem::MaybeUninit;
-
-    unsafe {
-        let mut old_termios = MaybeUninit::zeroed().assume_init();
-        if libc::tcgetattr(libc::STDIN_FILENO, &mut old_termios) != 0 {
-            // Fallback to regular read if tcgetattr fails
-            let stdin = io::stdin();
-            let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-            eprintln!();
-            return Ok(line);
-        }
-
-        let mut new_termios = old_termios;
-        new_termios.c_lflag &= !libc::ECHO;
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &new_termios);
-
-        let stdin = io::stdin();
-        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &old_termios);
-        eprintln!(); // newline after hidden input
-
-        Ok(line)
-    }
+    crate::ui::collect_pin_if_needed(vault_path, piv)
 }
 
 /// Decrypt the master key using any connected enrolled device.
@@ -243,7 +153,7 @@ pub fn run_add(
     let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     // 2. Decrypt master key using an existing enrolled device
-    eprintln!("Decrypting master key using enrolled device...");
+    crate::ui::status("Decrypting master key using enrolled device...");
     let master_key = decrypt_master_key(&vault, piv, pin)?;
 
     // 3. List connected devices and find one not yet enrolled
@@ -263,7 +173,6 @@ pub fn run_add(
     let new_info = match new_device_info {
         Some(info) => info,
         None => {
-            // All connected devices are already enrolled; prompt to insert new one
             bail!(
                 "All connected YubiKeys are already enrolled. \
                  Please insert the new YubiKey and try again."
@@ -272,16 +181,19 @@ pub fn run_add(
     };
 
     let serial = new_info.serial;
-    eprintln!("Found new YubiKey with serial {}", u32::from(serial));
+    crate::ui::status(&format!(
+        "Found new YubiKey with serial {}",
+        u32::from(serial)
+    ));
 
     // 4. Get or generate key for the new device
     let public_key = if let Some(ref pk) = new_info.public_key {
-        eprintln!("Using existing key in slot.");
+        crate::ui::status("Using existing key in slot.");
         *pk
     } else {
-        eprintln!("No key found in slot. Generating a new ECC P-256 key...");
+        crate::ui::status("No key found in slot. Generating a new ECC P-256 key...");
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
-        let mgm_key = collect_mgm_key(to_mgm_algorithm(mgm_algorithm))
+        let mgm_key = crate::ui::collect_mgm_key(to_mgm_algorithm(mgm_algorithm))
             .context("Failed to collect management key")?;
         let pp = to_pin_policy(pin_policy);
         let tp = to_touch_policy(touch_policy);
@@ -293,20 +205,11 @@ pub fn run_add(
     let name = if let Some(n) = device_name {
         n.to_string()
     } else {
-        eprint!(
-            "Enter a name for this device [YubiKey {}]: ",
-            u32::from(serial)
-        );
-        io::stderr().flush()?;
-
-        let stdin = io::stdin();
-        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-        let trimmed = line.trim().to_string();
-        if trimmed.is_empty() {
-            format!("YubiKey {}", u32::from(serial))
-        } else {
-            trimmed
-        }
+        let default_name = format!("YubiKey {}", u32::from(serial));
+        crate::ui::prompt_line(
+            &format!("Enter a name for this device [{}]: ", default_name),
+            Some(&default_name),
+        )?
     };
 
     // 6. Encrypt master key for new device
@@ -326,11 +229,11 @@ pub fn run_add(
 
     vault.save_to(vault_path).context("Failed to save vault")?;
 
-    eprintln!(
+    crate::ui::status(&format!(
         "Device '{}' (serial {}) enrolled successfully.",
         name,
         u32::from(serial)
-    );
+    ));
 
     Ok(())
 }
@@ -368,37 +271,31 @@ pub fn run_remove(vault_path: &Path, serial: u32) -> Result<()> {
 
     // Warn if this is the last device
     if vault.devices.len() == 1 {
-        eprintln!(
-            "WARNING: This is the last enrolled device. \
-             Removing it will make the vault permanently unrecoverable!"
+        crate::ui::warn(
+            "This is the last enrolled device. \
+             Removing it will make the vault permanently unrecoverable!",
         );
-        eprint!("Type 'yes' to confirm removal: ");
-        io::stderr().flush()?;
-
-        let stdin = io::stdin();
-        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-        if line.trim() != "yes" {
+        if !crate::ui::confirm_destructive("Type 'yes' to confirm removal: ")? {
             bail!("Removal cancelled.");
         }
-    } else {
-        eprint!("Remove device {} from vault? [y/N]: ", serial);
-        io::stderr().flush()?;
-
-        let stdin = io::stdin();
-        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-        if !line.trim().eq_ignore_ascii_case("y") {
-            bail!("Removal cancelled.");
-        }
+    } else if !crate::ui::confirm(
+        &format!("Remove device {} from vault? [y/N]: ", serial),
+        false,
+    )? {
+        bail!("Removal cancelled.");
     }
 
     let removed = vault.remove_device(serial);
     vault.save_to(vault_path).context("Failed to save vault")?;
 
     if let Some(dev) = removed {
-        eprintln!("Device '{}' (serial {}) removed.", dev.name, dev.serial);
-        eprintln!(
+        crate::ui::status(&format!(
+            "Device '{}' (serial {}) removed.",
+            dev.name, dev.serial
+        ));
+        crate::ui::status(
             "Note: The PIV key remains on the YubiKey. \
-             Consider rotating the master key if the device was compromised."
+             Consider rotating the master key if the device was compromised.",
         );
     }
 

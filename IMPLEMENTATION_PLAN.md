@@ -1133,7 +1133,7 @@ fn test_select_empty_items() {
 
 **Testing:** `cargo build` compiles. `cargo test` passes. Integration tests (`cargo test --features integration`) still compile.
 
-### [ ] Task 12.6: Migrate cli/device.rs to use ui:: functions
+### [x] Task 12.6: Migrate cli/device.rs to use ui:: functions
 
 **What to change:**
 
