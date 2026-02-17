@@ -1231,7 +1231,7 @@ fn test_select_empty_items() {
 
 **Testing:** `cargo build` compiles. `cargo test` passes. All 11 secret unit tests still pass (they use `add_non_interactive` / `get_non_interactive` / `remove_non_interactive` / `set_action_non_interactive` which bypass UI).
 
-### [ ] Task 12.8: Migrate cli/unlock.rs, cli/rotate.rs, and main.rs
+### [x] Task 12.8: Migrate cli/unlock.rs, cli/rotate.rs, and main.rs
 
 **What to change:**
 

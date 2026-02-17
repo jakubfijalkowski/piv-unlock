@@ -14,15 +14,15 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     if vault.secrets.is_empty() {
-        eprintln!("No secrets configured. Nothing to do.");
+        crate::ui::status("No secrets configured. Nothing to do.");
         return Ok(());
     }
 
     // Decrypt master key (skip in dry-run to avoid needing YubiKey)
     let master_key = if dry_run {
         // In dry-run mode, show planned actions without decryption
-        eprintln!("Dry run — showing planned actions:");
-        eprintln!();
+        crate::ui::status("Dry run — showing planned actions:");
+        crate::ui::blank_line();
 
         let mut ordered: Vec<_> = vault
             .secrets
@@ -44,7 +44,7 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
         for (id, entry) in &ordered {
             if let Some(ref action) = entry.action {
                 let desc = format!("run: {}", action.join(" "));
-                eprintln!("  [dry-run] {id}: {desc}");
+                crate::ui::status(&format!("  [dry-run] {id}: {desc}"));
             }
         }
 
@@ -54,13 +54,16 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
             .filter(|(_, e)| !e.action.as_ref().is_some_and(|cmd| !cmd.is_empty()))
             .count();
         if no_action > 0 {
-            eprintln!();
-            eprintln!("  {} secret(s) have no action configured.", no_action);
+            crate::ui::blank_line();
+            crate::ui::status(&format!(
+                "  {} secret(s) have no action configured.",
+                no_action
+            ));
         }
 
         return Ok(());
     } else {
-        eprintln!("Decrypting master key...");
+        crate::ui::status("Decrypting master key...");
         decrypt_master_key(&vault, piv, pin)?
     };
 
@@ -68,20 +71,23 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
     let summary = executor.execute_all(&vault, &master_key);
 
     // Display results
-    eprintln!();
+    crate::ui::blank_line();
     for result in &summary.results {
         let icon = if result.success { "+" } else { "!" };
-        eprintln!("  [{}] {}: {}", icon, result.secret_id, result.message);
+        crate::ui::status(&format!(
+            "  [{}] {}: {}",
+            icon, result.secret_id, result.message
+        ));
     }
 
     let succeeded = summary.results.iter().filter(|r| r.success).count();
     let failed = summary.results.iter().filter(|r| !r.success).count();
 
-    eprintln!();
-    eprintln!(
+    crate::ui::blank_line();
+    crate::ui::status(&format!(
         "Summary: {} succeeded, {} failed, {} skipped",
         succeeded, failed, summary.skipped
-    );
+    ));
 
     if failed > 0 {
         bail!("{} action(s) failed", failed);
@@ -110,7 +116,7 @@ pub fn run_single(
         .filter(|cmd| !cmd.is_empty())
         .ok_or_else(|| anyhow::anyhow!("Secret '{}' has no action configured.", id))?;
 
-    eprintln!("Decrypting master key...");
+    crate::ui::status("Decrypting master key...");
     let master_key = decrypt_master_key(&vault, piv, pin)?;
 
     // Decrypt the secret
@@ -139,7 +145,7 @@ pub fn run_single(
     // Execute the action
     match crate::action::cmd::run_command_with_secret(action, &secret_value) {
         Ok(result) if result.success => {
-            eprintln!("Command succeeded: {}", action.join(" "));
+            crate::ui::status(&format!("Command succeeded: {}", action.join(" ")));
             Ok(())
         }
         Ok(result) => {

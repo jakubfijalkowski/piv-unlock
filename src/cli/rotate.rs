@@ -15,11 +15,11 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
     let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     // 1. Decrypt current master key
-    eprintln!("Decrypting current master key...");
+    crate::ui::status("Decrypting current master key...");
     let old_master_key = decrypt_master_key(&vault, piv, pin)?;
 
     // 2. Decrypt all secrets with old master key
-    eprintln!("Decrypting {} secrets...", vault.secrets.len());
+    crate::ui::status(&format!("Decrypting {} secrets...", vault.secrets.len()));
     let mut decrypted_secrets = Vec::new();
     for (id, entry) in &vault.secrets {
         let encrypted = EncryptedSecret {
@@ -49,7 +49,7 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
     // 3. Generate new master key
     let new_master_key = crypto::generate_master_key();
     let new_key_id = generate_master_key_id();
-    eprintln!("Generated new master key (id: {new_key_id})");
+    crate::ui::status(&format!("Generated new master key (id: {new_key_id})"));
 
     // 4. Re-encrypt all secrets with new master key
     for (id, plaintext) in &decrypted_secrets {
@@ -77,10 +77,10 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
     }
 
     // 5. Re-encrypt master key for each enrolled device
-    eprintln!(
+    crate::ui::status(&format!(
         "Re-encrypting master key for {} devices...",
         vault.devices.len()
-    );
+    ));
     let connected = piv
         .list_connected()
         .context("Failed to list connected YubiKeys")?;
@@ -97,10 +97,10 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
                 let pubkey = match &info.public_key {
                     Some(pk) => pk,
                     None => {
-                        eprintln!(
-                            "WARNING: Device '{}' (serial {}) is connected but has no key in slot. Skipping.",
+                        crate::ui::warn(&format!(
+                            "Device '{}' (serial {}) is connected but has no key in slot. Skipping.",
                             device.name, device.serial
-                        );
+                        ));
                         skipped.push(device.serial);
                         continue;
                     }
@@ -111,16 +111,16 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
                         format!("Failed to encrypt master key for device '{}'", device.name)
                     })?;
                 device.encrypted_master_key = encrypted;
-                eprintln!(
+                crate::ui::status(&format!(
                     "  Updated device '{}' (serial {})",
                     device.name, device.serial
-                );
+                ));
             }
             None => {
-                eprintln!(
-                    "WARNING: Device '{}' (serial {}) is not connected. It will lose access to the vault!",
+                crate::ui::warn(&format!(
+                    "Device '{}' (serial {}) is not connected. It will lose access to the vault!",
                     device.name, device.serial
-                );
+                ));
                 skipped.push(device.serial);
             }
         }
@@ -128,10 +128,10 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
 
     // Remove skipped devices
     if !skipped.is_empty() {
-        eprintln!(
+        crate::ui::status(&format!(
             "Removing {} unreachable device(s) from vault.",
             skipped.len()
-        );
+        ));
         vault.devices.retain(|d| !skipped.contains(&d.serial));
     }
 
@@ -142,7 +142,7 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
     // 7. Save
     vault.save_to(vault_path).context("Failed to save vault")?;
 
-    eprintln!("Master key rotation complete.");
+    crate::ui::status("Master key rotation complete.");
     Ok(())
 }
 
