@@ -651,7 +651,7 @@ mod tests {
 }
 ```
 
-### [ ] Task 12.2: Add core input functions to ui.rs
+### [x] Task 12.2: Add core input functions to ui.rs
 
 **What to change:**
 
