@@ -143,7 +143,7 @@ pub fn run_single(
     .context("Failed to decrypt secret")?;
 
     // Execute the action
-    match crate::action::cmd::run_command_with_secret(action, &secret_value) {
+    match crate::action::run_command_with_secret(action, &secret_value) {
         Ok(result) if result.success => {
             crate::ui::status(&format!("Command succeeded: {}", action.join(" ")));
             Ok(())

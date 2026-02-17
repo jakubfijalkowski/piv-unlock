@@ -138,7 +138,8 @@ pub fn run_non_interactive(vault_path: &Path, piv: &PivManager, device_name: &st
         *pk
     } else {
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
-        let mgm_key = PivManager::get_default_mgm_key(&yubikey)?;
+        let mgm_key = yubikey::MgmKey::get_default(&yubikey)
+            .context("Failed to get default management key")?;
         piv.generate_key(
             &mut yubikey,
             &mgm_key,

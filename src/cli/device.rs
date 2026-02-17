@@ -231,19 +231,19 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     if vault.devices.is_empty() {
-        println!("No devices enrolled.");
+        crate::ui::output("No devices enrolled.");
         return Ok(());
     }
 
-    println!("{:<12} {:<24} ENROLLED", "SERIAL", "NAME");
-    println!("{}", "-".repeat(60));
+    crate::ui::output(&format!("{:<12} {:<24} ENROLLED", "SERIAL", "NAME"));
+    crate::ui::output(&"-".repeat(60));
     for device in &vault.devices {
-        println!(
+        crate::ui::output(&format!(
             "{:<12} {:<24} {}",
             device.serial,
             device.name,
             device.enrolled_at.format("%Y-%m-%d %H:%M:%S UTC"),
-        );
+        ));
     }
 
     Ok(())

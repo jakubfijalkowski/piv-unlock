@@ -1,10 +1,24 @@
-use super::error::VaultError;
 use crate::crypto::types::EciesEncryptedData;
 use chrono::{DateTime, Utc};
 use rand::rand_core::{OsRng, TryRngCore};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    #[error("Vault not found at {0}")]
+    NotFound(PathBuf),
+
+    #[error("Unsupported vault version: {version} (expected {expected})")]
+    UnsupportedVersion { version: u32, expected: u32 },
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
 
 /// An encrypted secret entry in the vault
 #[derive(Debug, Clone, Serialize, Deserialize)]

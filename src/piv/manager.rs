@@ -197,7 +197,7 @@ impl PivManager {
         if timeout_secs > 0 {
             self.ecdh_with_timeout(yubikey, ephemeral_pubkey, timeout_secs)
         } else {
-            self.ecdh_inner(yubikey, ephemeral_pubkey)
+            Self::ecdh_raw(yubikey, ephemeral_pubkey, self.config.slot)
         }
     }
 
@@ -234,15 +234,6 @@ impl PivManager {
         })
     }
 
-    /// Direct ECDH without timeout wrapping.
-    fn ecdh_inner(
-        &self,
-        yubikey: &mut YubiKey,
-        ephemeral_pubkey: &PublicKey,
-    ) -> Result<SharedSecret, PivError> {
-        Self::ecdh_raw(yubikey, ephemeral_pubkey, self.config.slot)
-    }
-
     /// Raw ECDH operation (no PIN, no timeout). Used by both timeout and
     /// non-timeout paths.
     fn ecdh_raw(
@@ -271,52 +262,6 @@ impl PivManager {
         let field_bytes =
             p256::FieldBytes::try_from(result_bytes).map_err(|_| PivError::EcdhFailed)?;
         Ok(SharedSecret::from(field_bytes))
-    }
-
-    /// Change the YubiKey PIV PIN
-    #[cfg(all(test, feature = "integration"))]
-    pub fn change_pin(
-        &self,
-        yubikey: &mut YubiKey,
-        old_pin: &[u8],
-        new_pin: &[u8],
-    ) -> Result<(), PivError> {
-        yubikey.change_pin(old_pin, new_pin).map_err(|e| match e {
-            yubikey::Error::WrongPin { tries } => PivError::WrongPin {
-                attempts_remaining: tries,
-            },
-            yubikey::Error::PinLocked => PivError::PinLocked,
-            other => PivError::YubiKey(other),
-        })
-    }
-
-    /// Change the management key
-    ///
-    /// Authenticates with the current management key, then sets the new one.
-    #[cfg(all(test, feature = "integration"))]
-    pub fn change_mgm_key(
-        &self,
-        yubikey: &mut YubiKey,
-        current_mgm_key: &MgmKey,
-        new_mgm_key: &MgmKey,
-    ) -> Result<(), PivError> {
-        yubikey.authenticate(current_mgm_key).map_err(|e| match e {
-            yubikey::Error::AuthenticationError => PivError::WrongMgmKey,
-            other => PivError::YubiKey(other),
-        })?;
-
-        new_mgm_key
-            .set_manual(yubikey, false)
-            .map_err(PivError::YubiKey)
-    }
-
-    /// Get the default management key for a YubiKey
-    ///
-    /// Returns the factory default key with the appropriate algorithm
-    /// based on firmware version (3DES for <5.7, AES-192 for >=5.7).
-    #[cfg(all(test, feature = "integration"))]
-    pub fn get_default_mgm_key(yubikey: &YubiKey) -> Result<MgmKey, PivError> {
-        MgmKey::get_default(yubikey).map_err(PivError::YubiKey)
     }
 
     /// Parse a management key from a hex string with an explicit algorithm.
@@ -569,9 +514,8 @@ mod integration_tests {
         let default_pin = crate::piv::test_defaults::PIN;
         let new_pin = b"654321";
 
-        // Change PIN
-        manager
-            .change_pin(&mut yk, default_pin, new_pin)
+        // Change PIN directly via yubikey crate
+        yk.change_pin(default_pin, new_pin)
             .expect("Failed to change PIN");
 
         // Verify ECDH works with new PIN
@@ -585,8 +529,7 @@ mod integration_tests {
         assert_eq!(hw_shared.raw_secret_bytes(), sw_shared.raw_secret_bytes());
 
         // Restore default PIN
-        manager
-            .change_pin(&mut yk, new_pin, default_pin)
+        yk.change_pin(new_pin, default_pin)
             .expect("Failed to restore default PIN");
     }
 
@@ -597,7 +540,7 @@ mod integration_tests {
         let manager = PivManager::with_config(config);
 
         let default_mgm =
-            PivManager::get_default_mgm_key(&yk).expect("Failed to get default mgm key");
+            MgmKey::get_default(&yk).expect("Failed to get default mgm key");
 
         // Create a new management key (3DES needs three distinct 8-byte sub-keys)
         let new_bytes = [
@@ -606,10 +549,12 @@ mod integration_tests {
         let new_mgm = MgmKey::from_bytes(new_bytes, Some(yubikey::MgmAlgorithmId::ThreeDes))
             .expect("Failed to create new mgm key");
 
-        // Change management key
-        manager
-            .change_mgm_key(&mut yk, &default_mgm, &new_mgm)
-            .expect("Failed to change mgm key");
+        // Change management key directly via yubikey crate
+        yk.authenticate(&default_mgm)
+            .expect("Failed to authenticate with default mgm key");
+        new_mgm
+            .set_manual(&mut yk, false)
+            .expect("Failed to set new mgm key");
 
         // Verify new key authenticates (generate_key requires auth)
         let pubkey = manager
@@ -627,8 +572,10 @@ mod integration_tests {
         );
 
         // Restore default management key
-        manager
-            .change_mgm_key(&mut yk, &new_mgm, &default_mgm)
+        yk.authenticate(&new_mgm)
+            .expect("Failed to authenticate with new mgm key");
+        default_mgm
+            .set_manual(&mut yk, false)
             .expect("Failed to restore default mgm key");
 
         // Verify default key works again

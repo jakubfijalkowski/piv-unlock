@@ -7,6 +7,11 @@ use zeroize::Zeroizing;
 use crate::piv::{PinPolicy, PivManager};
 use crate::vault::Vault;
 
+/// Print a data line to stdout.
+pub fn output(msg: &str) {
+    println!("{msg}");
+}
+
 /// Print a status message to stderr.
 pub fn status(msg: &str) {
     eprintln!("{msg}");

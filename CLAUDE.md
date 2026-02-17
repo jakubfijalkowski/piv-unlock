@@ -123,5 +123,10 @@ Before every commit, run **`cargo clippy`** and ensure there are zero warnings. 
 - **Logging:** `env_logger` — default filter `error`, `-v` flag switches to `info`
 - **Crypto:** `p256` (ECDH), `aes-gcm` (symmetric encryption), `hkdf` + `sha2` (key derivation)
 - **Memory safety:** All sensitive data uses `zeroize`/`Zeroizing` types — secrets must never be logged at any level
-- **No dead code:** Do not use `#[allow(dead_code)]` — remove unused functions, methods, fields, and imports instead
 - **Testing:** Unit tests use software P-256 key pairs (no hardware); integration tests are gated behind the `integration` feature flag and require a real YubiKey with factory-default credentials
+
+## Code rules
+
+- **No dead code:** Do not use `#[allow(dead_code)]` — remove unused functions, methods, fields, and imports instead
+- **No test-specific methods** Do not create `#[cfg(test)]` functions unless completely unavoidable
+- **No raw printing** Do not print to console directly, always use `ui` module

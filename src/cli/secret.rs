@@ -221,28 +221,28 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     if vault.secrets.is_empty() {
-        println!("No secrets stored.");
+        crate::ui::output("No secrets stored.");
         return Ok(());
     }
 
-    println!(
+    crate::ui::output(&format!(
         "{:<20} {:<30} {:<8} MODIFIED",
         "ID", "DESCRIPTION", "VERSION"
-    );
-    println!("{}", "-".repeat(80));
+    ));
+    crate::ui::output(&"-".repeat(80));
 
     let mut ids: Vec<&String> = vault.secrets.keys().collect();
     ids.sort();
 
     for id in ids {
         let entry = &vault.secrets[id];
-        println!(
+        crate::ui::output(&format!(
             "{:<20} {:<30} {:<8} {}",
             id,
             truncate(&entry.description, 28),
             entry.version,
             entry.modified_at.format("%Y-%m-%d %H:%M:%S UTC"),
-        );
+        ));
     }
 
     Ok(())
@@ -363,25 +363,27 @@ pub fn run_show(vault_path: &Path, id: &str) -> Result<()> {
         .get(id)
         .ok_or_else(|| anyhow::anyhow!("Secret '{}' not found in vault.", id))?;
 
-    println!("Secret: {id}");
-    println!("  Description: {}", entry.description);
-    println!("  Version:     {}", entry.version);
-    println!(
+    crate::ui::output(&format!("Secret: {id}"));
+    crate::ui::output(&format!("  Description: {}", entry.description));
+    crate::ui::output(&format!("  Version:     {}", entry.version));
+    crate::ui::output(&format!(
         "  Created:     {}",
         entry.created_at.format("%Y-%m-%d %H:%M:%S UTC")
-    );
-    println!(
+    ));
+    crate::ui::output(&format!(
         "  Modified:    {}",
         entry.modified_at.format("%Y-%m-%d %H:%M:%S UTC")
-    );
+    ));
 
     match &entry.action {
-        Some(cmd) if !cmd.is_empty() => println!("  Action:      {}", cmd.join(" ")),
-        _ => println!("  Action:      (none)"),
+        Some(cmd) if !cmd.is_empty() => {
+            crate::ui::output(&format!("  Action:      {}", cmd.join(" ")))
+        }
+        _ => crate::ui::output("  Action:      (none)"),
     }
 
     if let Some(order) = entry.action_order {
-        println!("  Order:       {order}");
+        crate::ui::output(&format!("  Order:       {order}"));
     }
 
     Ok(())
