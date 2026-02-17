@@ -101,10 +101,10 @@ pub fn prompt_line(prompt: &str, default: Option<&str>) -> Result<String> {
     let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
     let trimmed = line.trim().to_string();
 
-    if trimmed.is_empty() {
-        if let Some(d) = default {
-            return Ok(d.to_string());
-        }
+    if trimmed.is_empty()
+        && let Some(d) = default
+    {
+        return Ok(d.to_string());
     }
 
     Ok(trimmed)

@@ -88,7 +88,7 @@ impl ActionExecutor {
                 .action
                 .as_ref()
                 .filter(|cmd| !cmd.is_empty())
-                .map(|cmd| serde_json::to_string(cmd))
+                .map(serde_json::to_string)
                 .transpose()
             {
                 Ok(json) => json,

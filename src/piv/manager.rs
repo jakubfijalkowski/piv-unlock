@@ -59,16 +59,15 @@ impl PivManager {
             };
 
             let serial = yubikey.serial();
-            let (has_key_in_slot, public_key, slot_info) = match self.check_slot(&mut yubikey) {
-                Ok(Some((pk, si))) => (true, Some(pk), Some(si)),
-                Ok(None) => (false, None, None),
+            let (public_key, slot_info) = match self.check_slot(&mut yubikey) {
+                Ok(Some((pk, si))) => (Some(pk), Some(si)),
+                Ok(None) => (None, None),
                 // Non-fatal: if we can't read metadata, just report no key
-                Err(_) => (false, None, None),
+                Err(_) => (None, None),
             };
 
             devices.push(YubiKeyInfo {
                 serial,
-                has_key_in_slot,
                 public_key,
                 slot_info,
             });
@@ -121,14 +120,12 @@ impl PivManager {
         })?;
 
         // Extract policies (default if not available)
-        let (pin_policy, touch_policy) = metadata
+        let (pin_policy, _touch_policy) = metadata
             .policy
             .unwrap_or((yubikey::PinPolicy::Default, yubikey::TouchPolicy::Default));
 
         let slot_info = SlotInfo {
-            algorithm,
             pin_policy,
-            touch_policy,
         };
 
         Ok(Some((public_key, slot_info)))
@@ -277,6 +274,7 @@ impl PivManager {
     }
 
     /// Change the YubiKey PIV PIN
+    #[cfg(all(test, feature = "integration"))]
     pub fn change_pin(
         &self,
         yubikey: &mut YubiKey,
@@ -295,6 +293,7 @@ impl PivManager {
     /// Change the management key
     ///
     /// Authenticates with the current management key, then sets the new one.
+    #[cfg(all(test, feature = "integration"))]
     pub fn change_mgm_key(
         &self,
         yubikey: &mut YubiKey,
@@ -315,6 +314,7 @@ impl PivManager {
     ///
     /// Returns the factory default key with the appropriate algorithm
     /// based on firmware version (3DES for <5.7, AES-192 for >=5.7).
+    #[cfg(all(test, feature = "integration"))]
     pub fn get_default_mgm_key(yubikey: &YubiKey) -> Result<MgmKey, PivError> {
         MgmKey::get_default(yubikey).map_err(PivError::YubiKey)
     }
@@ -460,8 +460,7 @@ mod integration_tests {
         let manager = PivManager::with_config(config);
 
         let result = manager.check_slot(&mut yk).expect("check_slot failed");
-        let (pk, info) = result.expect("Expected Some for populated slot");
-        assert_eq!(info.algorithm, AlgorithmId::EccP256);
+        let (pk, _info) = result.expect("Expected Some for populated slot");
         // Public key should match what was generated
         assert_eq!(pk, _pubkey);
     }

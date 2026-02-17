@@ -101,6 +101,7 @@ impl Vault {
     }
 
     /// Get a device by serial number
+    #[cfg(test)]
     pub fn get_device(&self, serial: u32) -> Option<&Device> {
         self.devices.iter().find(|d| d.serial == serial)
     }

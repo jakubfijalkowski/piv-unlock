@@ -51,7 +51,7 @@ pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]
         let no_action = vault
             .secrets
             .iter()
-            .filter(|(_, e)| !e.action.as_ref().is_some_and(|cmd| !cmd.is_empty()))
+            .filter(|(_, e)| e.action.as_ref().is_none_or(|cmd| cmd.is_empty()))
             .count();
         if no_action > 0 {
             crate::ui::blank_line();
@@ -129,7 +129,7 @@ pub fn run_single(
         .action
         .as_ref()
         .filter(|cmd| !cmd.is_empty())
-        .map(|cmd| serde_json::to_string(cmd))
+        .map(serde_json::to_string)
         .transpose()
         .context("Failed to serialize action for AAD")?;
 
