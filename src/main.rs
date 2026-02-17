@@ -3,7 +3,6 @@ mod cli;
 mod crypto;
 mod memory;
 mod notify;
-mod pinentry;
 mod piv;
 mod ui;
 mod vault;

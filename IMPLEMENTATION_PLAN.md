@@ -1270,7 +1270,7 @@ fn test_select_empty_items() {
 
 **Testing:** `cargo build` compiles. `cargo test` passes. All existing tests (action, rotate, unlock) still pass.
 
-### [ ] Task 12.9: Delete pinentry.rs and final cleanup
+### [x] Task 12.9: Delete pinentry.rs and final cleanup
 
 **What to change:**
 

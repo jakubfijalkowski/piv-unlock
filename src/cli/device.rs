@@ -1,23 +1,11 @@
 use anyhow::{Context, Result, bail};
 use std::path::Path;
-use zeroize::Zeroizing;
 
 use crate::crypto;
 use crate::crypto::types::MasterKey;
 use crate::piv::PivManager;
 use crate::vault::{Device, Vault};
 use super::{MgmAlgorithmArg, PinPolicyArg, TouchPolicyArg, to_mgm_algorithm, to_pin_policy, to_touch_policy};
-
-/// Check if any enrolled connected device requires a PIN, and if so, collect it.
-///
-/// Delegates to `ui::collect_pin_if_needed()`.
-/// This wrapper will be removed in Task 12.8 when main.rs calls ui:: directly.
-pub fn collect_pin_if_needed(
-    vault_path: &Path,
-    piv: &PivManager,
-) -> Result<Option<Zeroizing<String>>> {
-    crate::ui::collect_pin_if_needed(vault_path, piv)
-}
 
 /// Decrypt the master key using any connected enrolled device.
 ///

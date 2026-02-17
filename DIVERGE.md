@@ -38,6 +38,14 @@ The original implementation collected secret values via the `pinentry` program (
 
 The original `SecretAction` tagged enum (`UnlockKeyring { collection }` / `RunCmd { command }`) was replaced with a plain `Option<Vec<String>>` command array. The `unlock-keyring` convenience command, `secret set-action` command, and `keyring.rs` module were removed. Actions are now specified as trailing args on `secret add` (after `--`). The `unlock` command accepts an optional secret ID for single-secret execution.
 
+## Phase 12: PIN stdin fallback uses echo-disabled input
+
+The previous `pinentry.rs` stdin fallback read the PIN as a raw line from stdin without disabling echo. In the new `ui.rs` module, the stdin fallback uses `ui::read_hidden()` with `EchoGuard` (termios echo disable/restore) so the PIN is not echoed to the terminal. This is an improvement over the original behavior.
+
+## Phase 12: `find_pinentry()` changed from pub to private
+
+The `find_pinentry()` function was `pub` in the old `pinentry.rs` module. In `ui.rs` it is a private implementation detail of `collect_pin()` since no external caller needs it.
+
 ## F2 Fix: `--mgm-algorithm` flag used instead of firmware version heuristic
 
 The original `parse_mgm_key` inferred the management key algorithm from byte length combined with a firmware version heuristic (firmware >= 5.7 → AES-192, otherwise → 3DES for 24-byte keys). This meant the `--mgm-algorithm` CLI flag was accepted but silently ignored. Fixed by changing `parse_mgm_key` to accept an explicit `MgmAlgorithmId` (converted from the `--mgm-algorithm` flag) instead of a `Version`. The hex input length is now validated against the expected size for the specified algorithm. No automatic detection of any kind remains.

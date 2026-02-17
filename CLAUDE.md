@@ -45,7 +45,7 @@ src/
 ├── cli/             CLI command implementations
 │   ├── mod.rs       clap definitions (Cli, Commands, subcommands, value enums, policy converters)
 │   ├── init.rs      Vault creation with first YubiKey enrollment
-│   ├── device.rs    device add/list/remove, PIN collection, mgm key collection
+│   ├── device.rs    device add/list/remove, master key decryption
 │   ├── secret.rs    secret add/get/list/remove/show (secret values via stdin)
 │   ├── unlock.rs    unlock (execute all actions or single secret)
 │   └── rotate.rs    Master key rotation (re-encrypts all secrets + all device copies)
@@ -70,7 +70,7 @@ src/
 │   ├── mod.rs       ActionExecutor, ordered execution of all actions
 │   ├── cmd.rs       RunCmd: spawn process with secret on stdin
 │   └── error.rs     ActionError enum
-├── pinentry.rs      Secure PIN collection via pinentry (Assuan protocol)
+├── ui.rs            User interaction: output, input, PIN/secret/mgm-key collection, pinentry
 ├── notify.rs        Desktop notifications via notify-send (touch prompts)
 └── memory.rs        PR_SET_DUMPABLE, mlock/munlock
 ```
@@ -95,9 +95,9 @@ src/
 - **Action model:** Actions are plain command arrays (`Option<Vec<String>>`), specified via `-- cmd args` on `secret add`. No special-case action types.
 - **AAD binding:** Secret ciphertext is bound to `secret_id || version || action_json` via AES-GCM AAD — prevents swapping, rollback, and action substitution.
 - **Atomic vault writes:** write to `.tmp` → fsync → rename, with 0600 file / 0700 directory permissions.
-- **PIN entry:** PINs collected via `pinentry` (Assuan protocol) with stdin fallback.
-- **Secret values:** Collected via stdin (TTY: hidden double-entry with confirmation; pipe: read until EOF).
-- **Management keys:** Collected via stdin as hex (TTY: hidden input; pipe: read line). No factory defaults used.
+- **User interaction:** All user-facing I/O goes through `ui::*` functions. PIN entry uses pinentry (Assuan protocol) with echo-disabled stdin fallback via `ui::collect_pin()`.
+- **Secret values:** Collected via `ui::collect_secret_value()` (TTY: hidden double-entry with confirmation; pipe: read until EOF).
+- **Management keys:** Collected via `ui::collect_mgm_key()` as hex (TTY: hidden input; pipe: read line). No factory defaults used.
 - **Memory protection:** `PR_SET_DUMPABLE=0` at startup; all sensitive types use `Zeroizing<T>`.
 
 ## Workflow
