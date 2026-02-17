@@ -172,7 +172,7 @@ Location: `~/.local/share/piv-keyring-unlock/vault.json`
 
 ### Atomic Write Semantics
 
-The `Vault::save()` and `Vault::save_to()` methods use write-fsync-rename to prevent vault corruption on crash or power loss:
+The `Vault::save_to()` method uses write-fsync-rename to prevent vault corruption on crash or power loss:
 
 1. Serialize vault to JSON with `serde_json::to_string_pretty()`
 2. Write to a temporary file in the same directory (`vault.json.tmp`)
@@ -192,7 +192,7 @@ All `DateTime<Utc>` fields are serialized using chrono's `to_rfc3339()` method, 
 Initialize a new vault with the first YubiKey.
 
 **Fail-fast behavior:**
-- If a vault already exists at the default path: error immediately with `VaultError::AlreadyExists`
+- If a vault already exists at the default path: error immediately with `anyhow::bail!("Vault already exists at ...")`
 - If no YubiKey is connected: error immediately with `PivError::NoDeviceFound`
 
 **Required flags:**
@@ -412,18 +412,19 @@ Remove a YubiKey enrollment.
 ```
 $ piv-keyring-unlock device remove 87654321
 
-Remove YubiKey "Backup YubiKey" (87654321)? [y/N]: y
+Remove device 87654321 from vault? [y/N]: y
 
-WARNING: Ensure you have another enrolled YubiKey before removing this one!
-Continue? [y/N]: y
+Device 87654321 removed from vault.
+Note: The PIV key remains on the YubiKey. Consider rotating the master key if the device was compromised.
+```
 
-Device removed from vault.
+If the device being removed is the **last enrolled device**, the confirmation is stricter:
 
-WARNING: The key in slot R1 on the YubiKey itself was NOT deleted.
-WARNING: If this device was compromised, you should rotate the master key:
-           piv-keyring-unlock rotate-master-key
-         Without rotation, anyone with this YubiKey and an old vault backup
-         can still decrypt your secrets.
+```
+WARNING: This is the last enrolled device. Removing it will make the vault permanently unrecoverable!
+Type 'yes' to confirm removal: yes
+
+Device 87654321 removed from vault.
 ```
 
 ### `piv-keyring-unlock rotate-master-key`
@@ -433,34 +434,22 @@ Rotate the master key (re-encrypts everything).
 ```
 $ piv-keyring-unlock rotate-master-key
 
-Insert enrolled YubiKey to unlock vault.
-Found: Primary YubiKey (12345678)
-
-[Pinentry dialog: "Enter PIN for YubiKey 12345678"]
-
-This will:
-  - Generate a new master key
-  - Re-encrypt all 2 secrets
-  - Re-encrypt master key for all 2 enrolled YubiKeys
-
-Continue? [y/N]: y
-
+Decrypting master key...
 Generating new master key...
-Re-encrypting secrets:
-  [1/2] gnome-keyring... done
-  [2/2] ssh/id_ed25519... done
-
-Re-encrypting master key for devices:
-  [1/2] 12345678 (Primary YubiKey)... done
-  [2/2] 87654321 (Backup YubiKey)...
-
-  Insert YubiKey 87654321 or press Enter to skip:
-  Skipped (will need to re-enroll later)
-
-Master key rotated successfully.
-WARNING: Device 87654321 was skipped and can no longer decrypt the vault.
-         Re-enroll it with: piv-keyring-unlock device add
+Re-encrypting 2 secret(s)...
+Re-encrypting master key for 2 device(s)...
+  Encrypted for device 12345678 (Primary YubiKey)
+  Removing 1 unreachable device(s) from vault.
+Master key rotated. New key ID: e4f5a6b7
 ```
+
+The rotation command does **not** prompt for confirmation. It decrypts the master key with an available enrolled YubiKey, then:
+1. Generates a new master key
+2. Re-encrypts all secrets with the new key
+3. Re-encrypts the master key for each **connected** enrolled device
+4. **Removes unreachable devices** from the vault (devices that are not connected cannot be re-encrypted)
+
+Unreachable devices are permanently removed. To re-enroll them, use `device add` after rotation completes.
 
 ### `piv-keyring-unlock unlock`
 
@@ -633,16 +622,10 @@ impl Vault {
     /// Current vault format version
     pub const VERSION: u32 = 1;
 
-    /// Load vault from default path
-    pub fn load() -> Result<Self, VaultError>;
-
     /// Load vault from specific path
     pub fn load_from(path: &Path) -> Result<Self, VaultError>;
 
-    /// Save vault to default path
-    pub fn save(&self) -> Result<(), VaultError>;
-
-    /// Save vault to specific path
+    /// Save vault to specific path (atomic write-fsync-rename)
     pub fn save_to(&self, path: &Path) -> Result<(), VaultError>;
 
     /// Create a new empty vault
@@ -675,30 +658,23 @@ impl Vault {
 
 See `crypto-module.md` for the complete crypto module specification.
 
-The vault module uses these crypto functions:
+The vault and CLI modules use crypto functions via re-exports and submodule paths:
 
 ```rust
+// Re-exported at crypto module level
 use crate::crypto::{
-    // ECIES operations (master key encryption)
     encrypt_for_pubkey,
     decrypt_with_shared_secret,
     parse_ephemeral_pubkey,
-
-    // Secret encryption (AES-256-GCM)
     encrypt_secret,
     decrypt_secret,
-
-    // Utilities
     generate_master_key,
     fingerprint,
-
-    // Types
-    MasterKey,
-    SecretValue,
-    EciesEncryptedData,
-    EncryptedSecret as CryptoEncryptedSecret,
-    CryptoError,
 };
+
+// Accessed via submodule paths (not re-exported at top level)
+use crate::crypto::types::{MasterKey, SecretValue, EciesEncryptedData, EncryptedSecret};
+use crate::crypto::error::CryptoError;
 
 /// Generate a random master key ID (8 hex characters)
 pub fn generate_master_key_id() -> String {
@@ -745,41 +721,7 @@ Communication uses the Assuan protocol over stdin/stdout:
 < OK closing connection
 ```
 
-### Library API: `pinentry` module
-
-```rust
-use zeroize::Zeroizing;
-
-/// PIN entry request configuration
-pub struct PinRequest {
-    /// Description shown to user
-    pub description: String,
-    /// Prompt label (e.g., "PIN:")
-    pub prompt: String,
-    /// Window title
-    pub title: String,
-    /// Error message (for retry after wrong PIN)
-    pub error: Option<String>,
-}
-
-/// Request PIN via pinentry (blocking)
-pub fn get_pin(request: &PinRequest) -> Result<Zeroizing<String>, PinentryError>;
-
-#[derive(Debug, thiserror::Error)]
-pub enum PinentryError {
-    #[error("Pinentry not found. Install pinentry-gtk2, pinentry-gnome3, or pinentry-curses")]
-    NotFound,
-
-    #[error("User cancelled PIN entry")]
-    Cancelled,
-
-    #[error("Pinentry protocol error: {0}")]
-    Protocol(String),
-
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-}
-```
+PIN collection is handled by the `ui` module (`src/ui.rs`). See `ui.md` for the full `collect_pin` / `PinRequest` / `PinentryError` specification. The former `pinentry.rs` module has been absorbed into `ui.rs`.
 
 ### Pinentry Selection
 
@@ -832,16 +774,16 @@ Management key (hex): ███████████████████�
 
 The user must provide a hex-encoded management key string. Empty input is **not accepted** — there is no "use factory default" shortcut.
 
-The hex string is parsed based on its length to determine the algorithm:
+The hex string length is validated against the algorithm specified by the `--mgm-algorithm` CLI flag:
 
-| Hex Length | Key Length | Algorithm |
-|------------|-----------|-----------|
-| 32 chars | 16 bytes | AES-128 |
-| 48 chars | 24 bytes | 3DES or AES-192 (disambiguated by firmware version) |
-| 64 chars | 32 bytes | AES-256 |
-| Other | Invalid | Error: re-prompt |
+| Algorithm (from `--mgm-algorithm`) | Expected Hex Length | Key Length |
+|-------------------------------------|---------------------|-----------|
+| `tdes` | 48 chars | 24 bytes |
+| `aes128` | 32 chars | 16 bytes |
+| `aes192` | 48 chars | 24 bytes |
+| `aes256` | 64 chars | 32 bytes |
 
-See `piv-management.md` for detailed management key handling.
+There is **no automatic algorithm detection** from key length. The user must specify the correct algorithm via `--mgm-algorithm`. See `piv-management.md` for detailed management key handling.
 
 ## Security Considerations
 
@@ -856,7 +798,7 @@ use zeroize::{Zeroize, Zeroizing};
 let master_key: MasterKey = decrypt_with_shared_secret(&encrypted, &shared_secret)?;
 
 // Secret values are automatically zeroized on drop
-let secret: SecretValue = decrypt_secret(&master_key, secret_id, version, &encrypted)?;
+let secret: SecretValue = decrypt_secret(&master_key, secret_id, version, action_json, &encrypted)?;
 ```
 
 ### AAD Construction
@@ -943,41 +885,23 @@ This strategy provides transparent failover: if the primary YubiKey has a hardwa
 ## Error Handling
 
 ```rust
-use crate::piv::Serial;
-
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
     #[error("Vault not found at {0}")]
     NotFound(PathBuf),
 
-    #[error("Vault already exists at {0}")]
-    AlreadyExists(PathBuf),
+    #[error("Unsupported vault version: {version} (expected {expected})")]
+    UnsupportedVersion { version: u32, expected: u32 },
 
-    #[error("Invalid vault format: {0}")]
-    InvalidFormat(String),
-
-    #[error("Unsupported vault version {0} (expected {1})")]
-    UnsupportedVersion(u32, u32),
-
-    #[error("Device {0} not found in vault")]
-    DeviceNotFound(Serial),
-
-    #[error("Secret '{0}' not found in vault")]
-    SecretNotFound(String),
-
-    #[error("No enrolled devices in vault")]
-    NoDevices,
-
-    #[error("IO error: {0}")]
+    #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 }
-
-// CryptoError is defined in crypto-module.md
-// PIN-related errors (WrongPin, PinLocked) are in PivError (see piv-management.md)
 ```
+
+The vault module uses a minimal error enum. Conditions like "vault already exists", "device not found", and "secret not found" are handled at the CLI layer using `anyhow::bail!()` with descriptive messages rather than structured error variants.
 
 ## Dependencies
 
@@ -986,14 +910,14 @@ Cryptographic dependencies are specified in `crypto-module.md`. Additional depen
 ```toml
 [dependencies]
 # Serialization
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # Date/time
 chrono = { version = "0.4", features = ["serde"] }
 
 # Error handling
-thiserror = "1.0"
+thiserror = "2"
 
 # Encoding
 hex = "0.4"

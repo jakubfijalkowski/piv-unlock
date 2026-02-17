@@ -75,6 +75,17 @@ No `[LOG]` prefix or custom formatting is applied to log messages. They appear a
 
 ## Output Functions
 
+### `output`
+
+Print a data line to stdout. Used for table listings, metadata display, and other structured output that may be piped.
+
+```rust
+/// Print a data line to stdout.
+pub fn output(msg: &str);
+```
+
+Implementation: `println!("{msg}")`.
+
 ### `status`
 
 Print a clean status/progress message to stderr. Used for operational feedback that the user should see in normal operation.
@@ -261,15 +272,15 @@ pub fn collect_pin(request: &PinRequest) -> Result<Zeroizing<String>>;
 ### `PinRequest`
 
 ```rust
-/// Configuration for a PIN entry request.
+/// Request parameters for a pinentry dialog.
 pub struct PinRequest {
+    /// Main description text shown to the user (e.g., "Enter the PIN for your YubiKey")
+    pub description: String,
+    /// Short prompt label (e.g., "PIN:")
+    pub prompt: String,
     /// Window title (e.g., "YubiKey PIN")
     pub title: String,
-    /// Description shown in the dialog (e.g., "Enter the PIN for your YubiKey")
-    pub description: String,
-    /// Prompt label (e.g., "PIN:")
-    pub prompt: String,
-    /// Error message to display (e.g., after a wrong PIN attempt)
+    /// Optional error message (e.g., "Wrong PIN, 2 attempts remaining")
     pub error: Option<String>,
 }
 ```
@@ -279,16 +290,16 @@ pub struct PinRequest {
 ```rust
 #[derive(Debug, thiserror::Error)]
 pub enum PinentryError {
-    #[error("no pinentry program found")]
+    #[error("No pinentry binary found")]
     NotFound,
 
-    #[error("PIN entry cancelled by user")]
+    #[error("User cancelled the PIN entry")]
     Cancelled,
 
-    #[error("pinentry protocol error: {0}")]
+    #[error("Pinentry protocol error: {0}")]
     Protocol(String),
 
-    #[error("pinentry I/O error: {0}")]
+    #[error("I/O error communicating with pinentry: {0}")]
     Io(#[from] std::io::Error),
 }
 ```
@@ -380,13 +391,11 @@ This replaces `collect_pin_if_needed()` in `cli/device.rs`. It uses `collect_pin
 
 ## Data Output Convention
 
-Data output (stdout) is **not** part of this module. The following continue to use `println!` / `io::stdout().write_all()` directly in their respective CLI command functions:
+Data output to stdout is routed through `ui::output()` for table listings and metadata display. Raw secret bytes (`secret get`) are written directly via `io::stdout().write_all()` in the CLI command handler, since they are not line-oriented text.
 
 - **Secret values** (`secret get`): Raw bytes written to stdout via `io::stdout().write_all()`
-- **Table listings** (`device list`, `secret list`): Formatted via `println!` in the command handler
-- **Metadata display** (`secret show`): Formatted via `println!` in the command handler
-
-This is intentional — data output format is command-specific and should live close to the command logic. The UI module handles only the stderr interaction channel.
+- **Table listings** (`device list`, `secret list`): Formatted via `ui::output()` in the command handler
+- **Metadata display** (`secret show`): Formatted via `ui::output()` in the command handler
 
 ## Security Considerations
 
@@ -453,7 +462,10 @@ After migration, the CLI command files (`init.rs`, `device.rs`, `secret.rs`, `un
 // === Logging ===
 pub fn init_logging(verbose: bool);
 
-// === Output ===
+// === Output (stdout) ===
+pub fn output(msg: &str);
+
+// === Output (stderr) ===
 pub fn status(msg: &str);
 pub fn warn(msg: &str);
 pub fn blank_line();

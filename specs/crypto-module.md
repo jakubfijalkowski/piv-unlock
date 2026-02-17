@@ -15,29 +15,31 @@ The crypto module provides:
 
 ```toml
 [dependencies]
-# Elliptic curve cryptography
-p256 = { version = "0.13", features = ["ecdh", "arithmetic"] }
-elliptic-curve = { version = "0.13", features = ["sec1"] }
+# Elliptic curve cryptography (pinned pre-release versions for yubikey crate compatibility)
+p256 = { version = "=0.14.0-pre.11", features = ["ecdh", "arithmetic"] }
+elliptic-curve = { version = "=0.14.0-rc.14", features = ["sec1"] }
 
 # Symmetric encryption
 aes-gcm = "0.10"
 
-# Key derivation
-hkdf = "0.12"
-sha2 = "0.10"
+# Key derivation (pinned pre-release for digest compatibility)
+hkdf = "=0.13.0-rc.1"
+sha2 = "=0.11.0-rc.2"
 
 # Random number generation
-rand = "0.8"
+rand = "0.9"
 
 # Secure memory
-zeroize = { version = "1.7", features = ["zeroize_derive"] }
+zeroize = { version = "1", features = ["zeroize_derive"] }
 
 # Encoding
 base64 = "0.22"
 
 # Error handling
-thiserror = "1.0"
+thiserror = "2"
 ```
+
+See `DIVERGE.md` for details on the pre-release version pinning required by the `yubikey` git dependency.
 
 ## Architecture
 
@@ -117,15 +119,11 @@ use thiserror::Error;
 pub enum CryptoError {
     /// Failed to generate random bytes
     #[error("random number generation failed: {0}")]
-    RandomGeneration(#[from] rand::Error),
+    RandomGeneration(String),
 
     /// Invalid public key format or point not on curve
     #[error("invalid public key: {0}")]
     InvalidPublicKey(String),
-
-    /// ECDH key agreement failed
-    #[error("ECDH key agreement failed")]
-    EcdhFailed,
 
     /// HKDF key derivation failed
     #[error("key derivation failed: {0}")]
@@ -272,7 +270,7 @@ pub enum CryptoError {
 ///
 /// # Errors
 /// * `CryptoError::RandomGeneration` - RNG failure
-/// * `CryptoError::EcdhFailed` - Key agreement computation failed
+/// * `CryptoError::KeyDerivationFailed` - HKDF key derivation failed
 /// * `CryptoError::EncryptionFailed` - AES-GCM encryption failed
 pub fn encrypt_for_pubkey(
     plaintext: &[u8],
@@ -337,33 +335,36 @@ The second stage uses AES-256-GCM directly with the master key for encrypting in
 | Nonce Size | 96 bits (12 bytes) | Standard GCM nonce |
 | Nonce Generation | Random | Fresh nonce per encryption |
 | Tag Size | 128 bits (16 bytes) | Full GCM tag |
-| AAD | secret_id \|\| version (big-endian u32) \|\| action_json | Prevents swapping/replay/action tampering |
+| AAD | secret_id \|\| version (big-endian u32) \|\| tag_byte \|\| action_json | Prevents swapping/replay/action tampering |
 
 ### AAD Construction
 
 The AAD binds each ciphertext to its identity, version, and action configuration:
 
 ```rust
-fn build_aad(secret_id: &str, version: u32, action: Option<&[String]>) -> Vec<u8> {
+fn build_aad(secret_id: &str, version: u32, action_json: Option<&str>) -> Vec<u8> {
     let mut aad = secret_id.as_bytes().to_vec();
     aad.extend_from_slice(&version.to_be_bytes());
     // Include action in AAD to prevent action substitution attacks.
     // An attacker who can modify vault.json could otherwise change
-    // a secret's action command without detection. The canonical
-    // JSON serialization of the command array is used.
-    match action {
-        Some(cmd) if !cmd.is_empty() => {
+    // a secret's action command without detection.
+    //
+    // A tag byte (0x01 or 0x00) separates version from action_json,
+    // preventing confusion between no-action and empty-action states.
+    match action_json {
+        Some(json) => {
             aad.push(0x01); // tag: action present
-            let action_json = serde_json::to_string(cmd).expect("action serializes");
-            aad.extend_from_slice(action_json.as_bytes());
+            aad.extend_from_slice(json.as_bytes());
         }
-        _ => {
+        None => {
             aad.push(0x00); // tag: no action
         }
     }
     aad
 }
 ```
+
+The caller is responsible for serializing the action command array to JSON before passing it. The CLI layer uses `serde_json::to_string(action_cmd)` to produce the canonical JSON string.
 
 This ensures:
 - Ciphertexts cannot be swapped between different secrets
@@ -385,7 +386,7 @@ This ensures:
 /// * `master_key` - 32-byte AES-256 key
 /// * `secret_id` - Unique identifier for this secret (e.g., "gnome-keyring")
 /// * `version` - Version counter for this secret (incremented on updates)
-/// * `action` - Optional action command array (included in AAD)
+/// * `action_json` - Optional pre-serialized action JSON string (included in AAD)
 /// * `plaintext` - Secret data to encrypt
 ///
 /// # Returns
@@ -398,7 +399,7 @@ pub fn encrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
     version: u32,
-    action: Option<&[String]>,
+    action_json: Option<&str>,
     plaintext: &[u8],
 ) -> Result<EncryptedSecret, CryptoError>;
 
@@ -411,7 +412,7 @@ pub fn encrypt_secret(
 /// * `master_key` - 32-byte AES-256 key
 /// * `secret_id` - Unique identifier for this secret
 /// * `version` - Version counter for this secret
-/// * `action` - Optional action command array (must match encryption-time value)
+/// * `action_json` - Optional pre-serialized action JSON string (must match encryption-time value)
 /// * `encrypted` - Encrypted secret data
 ///
 /// # Returns
@@ -426,7 +427,7 @@ pub fn decrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
     version: u32,
-    action: Option<&[String]>,
+    action_json: Option<&str>,
     encrypted: &EncryptedSecret,
 ) -> Result<SecretValue, CryptoError>;
 ```
@@ -476,8 +477,9 @@ src/
 │   ├── mod.rs           // Module exports and re-exports
 │   ├── ecies.rs         // ECIES encryption/decryption
 │   ├── symmetric.rs     // AES-256-GCM secret encryption
-│   ├── kdf.rs           // HKDF key derivation (internal)
+│   ├── kdf.rs           // HKDF key derivation (crate-internal)
 │   ├── types.rs         // Type definitions and structures
+│   ├── util.rs          // Utility functions (key gen, fingerprint, base64)
 │   └── error.rs         // CryptoError enum
 └── ...
 ```
@@ -485,32 +487,20 @@ src/
 ### mod.rs Exports
 
 ```rust
-//! Cryptographic operations for piv-keyring-unlock.
-//!
-//! This module provides:
-//! - ECIES encryption for master key protection
-//! - AES-256-GCM encryption for secrets
-//! - Key generation and fingerprinting utilities
-
-mod ecies;
-mod symmetric;
-mod kdf;
-mod types;
-mod error;
+pub mod ecies;
+pub mod error;
+pub(crate) mod kdf;
+pub mod symmetric;
+pub mod types;
+pub mod util;
 
 // Re-export public API
-pub use ecies::{encrypt_for_pubkey, decrypt_with_shared_secret, parse_ephemeral_pubkey};
-pub use symmetric::{encrypt_secret, decrypt_secret};
-pub use types::{MasterKey, SecretValue, EciesEncryptedData, EncryptedSecret};
-pub use error::CryptoError;
-
-// Utilities
-pub use self::util::{generate_master_key, fingerprint, base64_encode, base64_decode};
-
-mod util {
-    // Implementation of utility functions
-}
+pub use ecies::{decrypt_with_shared_secret, encrypt_for_pubkey, parse_ephemeral_pubkey};
+pub use symmetric::{decrypt_secret, encrypt_secret};
+pub use util::{fingerprint, generate_master_key};
 ```
+
+Types (`MasterKey`, `SecretValue`, `EciesEncryptedData`, `EncryptedSecret`) and `CryptoError` are accessed through their submodules (e.g., `crypto::types::MasterKey`, `crypto::error::CryptoError`) rather than being re-exported at the top level. The `base64_encode` and `base64_decode` utility functions are `pub` within `util.rs` but not re-exported from `mod.rs` — they are used internally by `ecies.rs` and `symmetric.rs`.
 
 ## Security Considerations
 
@@ -553,7 +543,7 @@ The p256 and aes-gcm crates use constant-time implementations to prevent timing 
 
 ### Random Number Generation
 
-All random values are generated using `rand::rngs::OsRng`:
+All random values are generated using `rand_core::OsRng` (via `TryRngCore` in rand_core 0.9):
 
 - Ephemeral ECDH private keys
 - AES-GCM nonces
@@ -607,15 +597,30 @@ fn test_ecies_roundtrip() {
 #[test]
 fn test_secret_roundtrip() {
     let master_key = generate_master_key();
-    let secret_id = "gnome-keyring";
-    let version = 1u32;
-    let action: Vec<String> = vec!["gnome-keyring-daemon".into(), "--unlock".into()];
     let plaintext = b"my-secret-password";
 
-    let encrypted = encrypt_secret(&master_key, secret_id, version, Some(&action), plaintext).unwrap();
-    let decrypted = decrypt_secret(&master_key, secret_id, version, Some(&action), &encrypted).unwrap();
+    let encrypted =
+        encrypt_secret(&master_key, "test-secret", 1, None, plaintext).expect("encrypt");
+    let decrypted =
+        decrypt_secret(&master_key, "test-secret", 1, None, &encrypted).expect("decrypt");
 
-    assert_eq!(plaintext, &decrypted[..]);
+    assert_eq!(&decrypted[..], plaintext);
+}
+
+#[test]
+fn test_secret_roundtrip_with_action() {
+    let master_key = generate_master_key();
+    let plaintext = b"keyring-unlock-password";
+    let action_json = r#"["gnome-keyring-daemon","--unlock"]"#;
+
+    let encrypted = encrypt_secret(
+        &master_key, "gnome-keyring", 1, Some(action_json), plaintext,
+    ).expect("encrypt");
+    let decrypted = decrypt_secret(
+        &master_key, "gnome-keyring", 1, Some(action_json), &encrypted,
+    ).expect("decrypt");
+
+    assert_eq!(&decrypted[..], plaintext);
 }
 ```
 
@@ -626,8 +631,8 @@ fn test_secret_roundtrip() {
 fn test_aad_prevents_swapping() {
     let master_key = generate_master_key();
 
-    // Encrypt secret A
-    let encrypted_a = encrypt_secret(&master_key, "secret-a", 1, None, b"value-a").unwrap();
+    let encrypted_a =
+        encrypt_secret(&master_key, "secret-a", 1, None, b"value-a").expect("encrypt");
 
     // Try to decrypt with wrong secret_id - should fail
     let result = decrypt_secret(&master_key, "secret-b", 1, None, &encrypted_a);
@@ -641,14 +646,15 @@ fn test_aad_prevents_swapping() {
 #[test]
 fn test_aad_prevents_action_substitution() {
     let master_key = generate_master_key();
-    let action_ssh: Vec<String> = vec!["ssh-add".into(), "/home/user/.ssh/id".into()];
-    let action_malicious: Vec<String> = vec!["malicious-cmd".into()];
+    let action_a = r#"["ssh-add","/home/user/.ssh/id"]"#;
+    let action_b = r#"["malicious-cmd"]"#;
 
     // Encrypt with ssh-add action
-    let encrypted = encrypt_secret(&master_key, "secret-a", 1, Some(&action_ssh), b"value").unwrap();
+    let encrypted =
+        encrypt_secret(&master_key, "secret-a", 1, Some(action_a), b"value").expect("encrypt");
 
     // Decrypt with different action - should fail
-    let result = decrypt_secret(&master_key, "secret-a", 1, Some(&action_malicious), &encrypted);
+    let result = decrypt_secret(&master_key, "secret-a", 1, Some(action_b), &encrypted);
     assert!(matches!(result, Err(CryptoError::DecryptionFailed)));
 
     // Decrypt with no action - should also fail

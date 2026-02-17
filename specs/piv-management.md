@@ -108,20 +108,8 @@ When enrolling a device via `init` or `device add`:
 This module wraps the `yubikey` crate, re-exporting its types where appropriate.
 
 ```rust
-// Re-export types from yubikey crate
-pub use yubikey::{
-    YubiKey,
-    Serial,
-    MgmKey,
-    MgmAlgorithmId,
-    piv::{
-        SlotId,
-        RetiredSlotId,
-        AlgorithmId,
-        PinPolicy,
-        TouchPolicy,
-    },
-};
+// Re-export from yubikey crate (only PinPolicy is re-exported at module level)
+pub use yubikey::PinPolicy;
 
 use p256::PublicKey;
 use p256::ecdh::SharedSecret;
@@ -132,15 +120,15 @@ pub struct PivConfig {
     pub slot: RetiredSlotId,
     /// Timeout in seconds for touch operations (default: 15)
     /// Can be overridden via `--touch-timeout` CLI flag.
+    /// A value of 0 disables the timeout (ECDH blocks indefinitely).
     pub touch_timeout_secs: u64,
 }
 
 /// Information about a connected YubiKey
+#[derive(Debug)]
 pub struct YubiKeyInfo {
     /// Device serial number
     pub serial: Serial,
-    /// Whether the configured slot contains a key
-    pub has_key_in_slot: bool,
     /// Public key if present (parsed from slot)
     pub public_key: Option<PublicKey>,
     /// Slot metadata if key is present
@@ -148,13 +136,10 @@ pub struct YubiKeyInfo {
 }
 
 /// Metadata about a key in a slot
+#[derive(Debug)]
 pub struct SlotInfo {
-    /// Algorithm of the key
-    pub algorithm: AlgorithmId,
     /// PIN policy configured for this key
     pub pin_policy: PinPolicy,
-    /// Touch policy configured for this key
-    pub touch_policy: TouchPolicy,
 }
 
 /// Manager for PIV operations
@@ -222,23 +207,10 @@ impl PivManager {
         ephemeral_pubkey: &PublicKey,
     ) -> Result<SharedSecret, PivError>;
 
-    /// Change PIN on a YubiKey
-    pub fn change_pin(
-        &self,
-        yubikey: &mut YubiKey,
-        old_pin: &[u8],
-        new_pin: &[u8],
-    ) -> Result<(), PivError>;
-
-    /// Change management key on a YubiKey
-    pub fn change_mgm_key(
-        &self,
-        yubikey: &mut YubiKey,
-        current_mgm_key: &MgmKey,
-        new_mgm_key: &MgmKey,
-    ) -> Result<(), PivError>;
 }
 ```
+
+Note: PIN changes and management key changes are not wrapped by `PivManager`. Integration tests that need to modify these credentials call the `yubikey` crate's methods directly (e.g., `yubikey.change_pin()`, `MgmKey::set_manual()`).
 
 Note: The `PivConfig` no longer includes `pin_policy` or `touch_policy` fields. These are passed directly to `generate_key()` since they are per-enrollment parameters that must always be explicitly specified.
 
@@ -246,40 +218,31 @@ Note: Device enrollment and secret management are handled by the `vault` and `cr
 
 ### Module: `notify`
 
-Desktop notification support for touch prompts via notify-send.
+Desktop notification support for touch prompts via notify-send. This is a **top-level module** (`src/notify.rs`), not part of the `piv` module.
 
 ```rust
-/// Desktop notification for user interaction prompts
-pub struct Notifier;
+/// Desktop notification for touch prompts.
+/// Uses notify-send as a simple approach (no zbus dependency needed).
+pub struct Notifier {
+    available: bool,
+}
 
 impl Notifier {
-    /// Create a new notifier
+    /// Create a new notifier. Checks if notify-send is available.
     ///
-    /// Checks if notify-send is available.
-    pub fn new() -> Result<Self, NotifyError>;
+    /// Always succeeds — if notify-send is not found, `available` is set to false
+    /// and a log message is emitted. No error type is returned.
+    pub fn new() -> Self;
 
-    /// Send a touch notification
+    /// Show a notification that touch is required.
     ///
-    /// Displays a desktop notification prompting the user to touch their YubiKey.
-    /// The notification is marked as critical urgency and does not auto-dismiss.
-    ///
-    /// # Arguments
-    /// * `device_name` - Optional YubiKey name for the notification body
-    ///
-    /// # Returns
-    /// * Process ID of the notify-send process, or None on failure
+    /// Returns the process ID of the notify-send process, or None if
+    /// notify-send is unavailable or the spawn fails.
     pub fn notify_touch_required(&self, device_name: Option<&str>) -> Option<u32>;
 }
-
-#[derive(Debug, thiserror::Error)]
-pub enum NotifyError {
-    #[error("notify-send not found")]
-    NotAvailable,
-
-    #[error("Failed to send notification: {0}")]
-    SendFailed(String),
-}
 ```
+
+There is no `NotifyError` enum — the `Notifier` degrades gracefully by returning `None` on failure and logging a warning.
 
 **Notification Details:**
 
@@ -352,7 +315,9 @@ When a key has `TouchPolicy::Always` or `TouchPolicy::Cached`, the ECDH operatio
 | Minimum | 5 seconds |
 | Maximum | 120 seconds |
 
-The timeout is implemented by spawning the ECDH call on a separate thread and joining with a deadline. If the deadline expires, `PivError::TouchTimeout { timeout_secs }` is returned. The YubiKey session may need to be re-established after a timeout.
+The timeout is implemented using `std::thread::scope` with an `mpsc::channel` + `recv_timeout`. If the deadline expires, `PivError::TouchTimeout { timeout_secs }` is returned. Because scoped threads must be joined before the scope exits, the total blocking time may exceed the configured timeout if the hardware ECDH call blocks longer (bounded by hardware/PCSC transport timeouts).
+
+A timeout value of 0 disables the timeout entirely — the ECDH call blocks indefinitely until the user touches the YubiKey or the hardware/PCSC transport times out. The `clamp_touch_timeout()` function clamps non-zero values to the [5, 120] range but passes 0 through unchanged.
 
 ### Management Key Handling
 
@@ -477,11 +442,11 @@ pub enum PivError {
 ```toml
 [dependencies]
 # YubiKey PIV operations - git version required for AES management key support
-yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", branch = "main" }
-p256 = "0.13"             # NIST P-256 curve operations
-sha2 = "0.10"             # SHA-256 for fingerprints
-zeroize = "1.7"           # Secure memory cleanup
-thiserror = "1.0"         # Error handling
+yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", branch = "main", features = ["untested"] }
+p256 = "=0.14.0-pre.11"   # NIST P-256 curve operations (pre-release, pinned for yubikey compat)
+sha2 = "=0.11.0-rc.2"     # SHA-256 for fingerprints (pre-release, pinned for digest compat)
+zeroize = "1"              # Secure memory cleanup
+thiserror = "2"            # Error handling
 ```
 
 **Note on yubikey crate version:** The git main branch is required because the released v0.8.0 only supports 3DES management keys. The unreleased version adds `MgmAlgorithmId` enum and multi-algorithm support (AES-128/192/256). Once a new version is released with these features, the dependency should be updated to the published crate.
@@ -636,38 +601,10 @@ This application **does not support** PIN-protected management key mode. Only ex
 
 The management key algorithm is **always** specified explicitly by the user via `--mgm-algorithm`. The application does **not** infer the algorithm from firmware version or key length. This avoids the ambiguity between 3DES and AES-192 (both 24-byte keys) and ensures that users with non-default management key algorithms on older firmware are fully supported.
 
-### API Additions
-
-The `PivManager` struct gains the following method for initialization:
+### Management Key Parsing
 
 ```rust
 impl PivManager {
-    /// Initialize a YubiKey slot with a new ECC P-256 key
-    ///
-    /// This method:
-    /// 1. Authenticates with the provided management key (device validates)
-    /// 2. Generates a new key pair in the configured slot with specified policies
-    /// 3. Returns the public key for enrollment
-    ///
-    /// # Arguments
-    /// * `yubikey` - Open YubiKey device
-    /// * `mgm_key` - Management key (not validated internally; device validates)
-    /// * `pin_policy` - PIN policy to apply (must not be Default)
-    /// * `touch_policy` - Touch policy to apply (must not be Default)
-    ///
-    /// # Errors
-    /// * `PivError::WrongMgmKey` - Device rejected the management key
-    /// * `PivError::MgmKeyLocked` - Management key locked after too many failures
-    /// * `PivError::SlotOccupied` - Slot already has a key (check first or use force)
-    /// * `PivError::KeyGenerationFailed` - Key generation failed on device
-    pub fn initialize_slot(
-        &self,
-        yubikey: &mut YubiKey,
-        mgm_key: &MgmKey,
-        pin_policy: PinPolicy,
-        touch_policy: TouchPolicy,
-    ) -> Result<PublicKey, PivError>;
-
     /// Parse a hex-encoded management key string
     ///
     /// # Arguments
@@ -682,6 +619,8 @@ impl PivManager {
     ) -> Result<MgmKey, PivError>;
 }
 ```
+
+Note: There is no separate `initialize_slot` method. Key generation uses the existing `generate_key` method, which handles management key authentication and key pair creation in the configured slot.
 
 ### Security Properties
 

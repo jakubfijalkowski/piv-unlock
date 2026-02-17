@@ -35,14 +35,19 @@ The image is defined in `dev/Containerfile`.
 
 #### System Packages
 
-The following packages are installed via `pacman -Syu --noconfirm`:
+The following packages are installed via `pacman -Syu --noconfirm` (cache cleaned with `pacman -Scc --noconfirm`):
 
-| Package     | Purpose                                                    |
-|-------------|------------------------------------------------------------|
-| `pcsclite`  | Client library (`libpcsclite.so`) for PC/SC smartcard API  |
-| `git`       | Version control (already in base-devel, listed explicitly)  |
-| `rustup`    | Rust toolchain installer                                   |
-| `openssh`   | SSH client (for general development use)                   |
+| Package             | Purpose                                                    |
+|---------------------|------------------------------------------------------------|
+| `pcsclite`          | Client library (`libpcsclite.so`) for PC/SC smartcard API  |
+| `git`               | Version control (already in base-devel, listed explicitly)  |
+| `rustup`            | Rust toolchain installer                                   |
+| `openssh`           | SSH client (for general development use)                   |
+| `yubikey-manager`   | `ykman` CLI for YubiKey management (PIV reset, inspection) |
+| `yubico-piv-tool`   | Low-level PIV tool for YubiKey debugging                   |
+| `neovim`            | Text editor (configured as default via `EDITOR=nvim`)      |
+| `nodejs`            | JavaScript runtime (required for Codex CLI)                |
+| `npm`               | Node package manager (used to install Codex CLI)           |
 
 Note: The container does NOT run `pcscd` — it accesses the host's pcscd daemon via socket forwarding. Only the client library is needed.
 
@@ -65,6 +70,16 @@ RUN curl -fsSL https://claude.ai/install.sh | bash
 ```
 
 The native installer downloads a self-contained binary and places it at `~/.local/bin/claude` (i.e., `/home/dev/.local/bin/claude`). This path is included in `PATH` via the earlier `ENV PATH` directive. The native installation does not require Node.js or npm. It automatically updates in the background to keep Claude Code on the latest version.
+
+#### Codex CLI
+
+Installed via npm as the `dev` user (after Node.js/npm are installed):
+
+```dockerfile
+RUN npm config set prefix ~/.local && npm install -g @openai/codex
+```
+
+The `npm config set prefix ~/.local` redirects global npm installs to `~/.local/bin`, which is already on `PATH`. This installs the Codex CLI (`codex`) alongside Claude Code.
 
 #### Working Directory
 
@@ -95,6 +110,8 @@ This creates a proper user entry in `/etc/passwd` with a real home directory at 
 
 **`HOME` and `USER` environment variables**: Set explicitly in the Containerfile so that tools (git, cargo, claude) resolve the home directory correctly regardless of how the container is launched.
 
+**`EDITOR=nvim` environment variable**: Sets neovim as the default editor inside the container, used by git and other tools that invoke `$EDITOR`.
+
 The `/workspace` directory is created and owned by `dev:dev` so the bind mount landing point has correct ownership.
 
 ### Full Containerfile
@@ -108,6 +125,11 @@ RUN pacman -Syu --noconfirm \
         git \
         rustup \
         openssh \
+        yubikey-manager \
+        yubico-piv-tool \
+        neovim \
+        nodejs \
+        npm \
     && pacman -Scc --noconfirm
 
 # Container user (UID/GID 1000 for userns keep-id compatibility)
@@ -125,12 +147,16 @@ WORKDIR /home/dev
 ENV HOME=/home/dev
 ENV USER=dev
 ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
+ENV EDITOR=nvim
 
 # Rust toolchain
 RUN rustup default stable
 
 # Claude Code (native installer, installs to ~/.local/bin/claude)
 RUN curl -fsSL https://claude.ai/install.sh | bash
+
+# Codex CLI (OpenAI)
+RUN npm config set prefix ~/.local && npm install -g @openai/codex
 
 WORKDIR /workspace
 CMD ["bash"]
@@ -211,13 +237,13 @@ services:
       - TERM=${TERM}
       - HOME=/home/dev
       - GIT_CONFIG_GLOBAL=/workspace/dev/gitconfig
-      - CARGO_HOME=/workspace/.cargo
     volumes:
       - ..:/workspace
       - ${HOME}/.claude:/home/dev/.claude
       - ${HOME}/.claude.json:/home/dev/.claude.json
+      - ${HOME}/.codex:/home/dev/.codex
       - ${HOME}/.local/share/dev/piv-tokens:/home/dev/.local/share/dev/piv-tokens:ro
-      - cargo-cache:/workspace/.cargo
+      - cargo-cache:/home/dev/.cargo
       - /run/pcscd/pcscd.comm:/run/pcscd/pcscd.comm:ro
 
 volumes:
@@ -238,7 +264,7 @@ volumes:
 
 **`GIT_CONFIG_GLOBAL=/workspace/dev/gitconfig`**: Since the entire repository is mounted at `/workspace`, the `dev/gitconfig` file is already available inside the container at `/workspace/dev/gitconfig`. No separate bind mount needed — it piggybacks on the workspace mount.
 
-**`CARGO_HOME=/workspace/.cargo`**: Overrides the default cargo home (`~/.cargo`) to a location backed by a named volume (`cargo-cache`). Without this override, cargo's registry index, downloaded crates, and git checkouts would live inside the container's ephemeral filesystem and be lost on every `--rm` container run. The named volume persists this data across runs. Note: the Rust toolchain binaries (`cargo`, `rustc`, etc.) are installed by `rustup` to `~/.cargo/bin` and baked into the image — `CARGO_HOME` only affects cargo's runtime data, not the toolchain binaries on `PATH`.
+**No `CARGO_HOME` override**: The cargo home directory stays at its default location (`~/.cargo`, which resolves to `/home/dev/.cargo`). The named volume `cargo-cache` is mounted at `/home/dev/.cargo`, so cargo's registry index, downloaded crates, and git checkouts persist across container runs. The Rust toolchain binaries (`cargo`, `rustc`, etc.) are also installed by `rustup` to `~/.cargo/bin` and baked into the image — since the named volume shadows the image layer at `/home/dev/.cargo`, the toolchain binaries from the image are only available on first run (the volume is initialized from the image layer on first mount).
 
 **`${HOME}` and `${TERM}` interpolation**: podman-compose interpolates environment variables from the host environment. `$HOME` on the left side of volume mounts expands to the host user's home directory, while `/home/dev` on the right side is the fixed container path.
 
@@ -249,13 +275,16 @@ volumes:
 | `..` (project root)             | `/workspace`                              | rw   | Repository checkout (shared worktree)     |
 | `~/.claude/`                    | `/home/dev/.claude`                       | rw   | Claude Code config, auth, and memory      |
 | `~/.claude.json`                | `/home/dev/.claude.json`                  | rw   | Claude Code OAuth tokens                  |
+| `~/.codex/`                     | `/home/dev/.codex`                        | rw   | Codex CLI config and auth                 |
 | `~/.local/share/dev/piv-tokens` | `/home/dev/.local/share/dev/piv-tokens`   | ro   | GitHub PAT for HTTPS push                 |
-| `cargo-cache` (named volume)    | `/workspace/.cargo`                       | rw   | Persistent cargo registry and build cache |
+| `cargo-cache` (named volume)    | `/home/dev/.cargo`                        | rw   | Persistent cargo registry and build cache |
 | `/run/pcscd/pcscd.comm`         | `/run/pcscd/pcscd.comm`                   | ro   | Host pcscd socket for YubiKey access      |
 
 Note on `~/.claude/` and `~/.claude.json`: Mounted read-write because Claude Code writes session data, preferences, and OAuth tokens during operation. All container instances share the same Claude Code identity and configuration.
 
-Note on `cargo-cache`: A named volume rather than a bind mount. This persists across container runs, avoiding repeated downloads of the crate registry and recompilation. The volume is managed by podman and survives `podman-compose down` (but not `down --rmi all` with volume pruning).
+Note on `~/.codex/`: Mounted read-write for Codex CLI configuration and authentication. All container instances share the same Codex CLI identity.
+
+Note on `cargo-cache`: A named volume rather than a bind mount, mounted at `/home/dev/.cargo` (the default cargo home). This persists across container runs, avoiding repeated downloads of the crate registry and recompilation. The volume is managed by podman and survives `podman-compose down` (but not `down --rmi all` with volume pruning).
 
 ### Networking
 
@@ -429,6 +458,18 @@ test-integration:
 
 The pcscd socket is already configured in the compose service, so integration tests that interact with a real YubiKey work automatically. See `testing.md` for device requirements and test details.
 
+#### `just install`
+
+Builds a release binary and installs it to a local path (default: `~/.local/bin`):
+
+```just
+install prefix="~/.local/bin":
+    cargo build --release
+    install -Dm755 target/release/piv-keyring-unlock {{ prefix }}/piv-keyring-unlock
+```
+
+The `prefix` parameter defaults to `~/.local/bin` but can be overridden: `just install /usr/local/bin`. Note: this recipe runs `cargo build --release` directly (not inside the container), so it requires a Rust toolchain on the host.
+
 #### `just clean`
 
 Removes the container image and build artifacts:
@@ -468,6 +509,11 @@ test:
 test-integration:
     podman-compose -f dev/compose.yaml run --rm -T dev cargo test --features integration
 
+# Install the binary to a local path (default: ~/.local/bin)
+install prefix="~/.local/bin":
+    cargo build --release
+    install -Dm755 target/release/piv-keyring-unlock {{ prefix }}/piv-keyring-unlock
+
 # Remove the dev image and build artifacts
 clean:
     podman-compose -f dev/compose.yaml down --rmi all
@@ -491,14 +537,18 @@ The PAT must have at least `repo` scope for push access. This file is:
 - Bind-mounted read-only into the container
 - Used by git's `credential-store` helper, which reads it on every `git push`
 
-### `~/.claude/` and `~/.claude.json`
+### `~/.claude/`, `~/.claude.json`, and `~/.codex/`
 
 Claude Code uses two host paths:
 
 - **`~/.claude/`** — Configuration directory containing `settings.json` (user-level settings), `CLAUDE.md` (user memory), and session/cache data. Bind-mounted read-write to `/home/dev/.claude`.
 - **`~/.claude.json`** — OAuth tokens and preferences. Bind-mounted read-write as a separate file to `/home/dev/.claude.json`.
 
-Both are mounted read-write because Claude Code writes session data, preferences, and OAuth tokens during operation. All container instances share the same Claude Code identity and configuration.
+Codex CLI uses one host path:
+
+- **`~/.codex/`** — Configuration and authentication data. Bind-mounted read-write to `/home/dev/.codex`.
+
+All are mounted read-write because these tools write session data, preferences, and OAuth tokens during operation. All container instances share the same identities and configuration.
 
 ## Security Considerations
 

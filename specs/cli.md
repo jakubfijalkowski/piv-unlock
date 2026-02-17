@@ -23,9 +23,7 @@ Each module defines its own strongly-typed error enum (see individual specs):
 | `crypto` | `CryptoError` |
 | `piv` | `PivError` |
 | `vault` | `VaultError` |
-| `pinentry` | `PinentryError` |
-| `notify` | `NotifyError` |
-| `action` | `ActionError` |
+| `ui` | `PinentryError` |
 
 At the CLI layer, `anyhow::Error` is used as the unified error type. Module errors are converted via `?` with contextual messages using `anyhow::Context`:
 
@@ -76,7 +74,7 @@ These flags are available on all subcommands:
 |------|---------|
 | 0 | Success |
 | 1 | General error (vault not found, crypto failure, etc.) |
-| 2 | CLI usage error (bad arguments, missing subcommand) |
+| 2 | CLI usage error (bad arguments, missing subcommand — handled by clap before `main()` runs) |
 
 ## Output Convention
 
