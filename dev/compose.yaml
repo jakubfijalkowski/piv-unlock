@@ -16,14 +16,13 @@ services:
       - TERM=${TERM}
       - HOME=/home/dev
       - GIT_CONFIG_GLOBAL=/workspace/dev/gitconfig
-      - CARGO_HOME=/workspace/.cargo
     volumes:
       - ..:/workspace
       - ${HOME}/.claude:/home/dev/.claude
       - ${HOME}/.claude.json:/home/dev/.claude.json
       - ${HOME}/.codex:/home/dev/.codex
       - ${HOME}/.local/share/dev/piv-tokens:/home/dev/.local/share/dev/piv-tokens:ro
-      - cargo-cache:/workspace/.cargo
+      - cargo-cache:/home/dev/.cargo
       - /run/pcscd/pcscd.comm:/run/pcscd/pcscd.comm:ro
 
 volumes:
