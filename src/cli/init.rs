@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail};
-use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use crate::crypto;
@@ -44,41 +43,31 @@ pub fn run(
     }
 
     // 3. Select device (if multiple, prompt)
-    let selected_idx = if devices.len() == 1 {
-        eprintln!("Found YubiKey with serial {}", u32::from(devices[0].serial));
-        0
-    } else {
-        eprintln!("Multiple YubiKeys detected:");
-        for (i, dev) in devices.iter().enumerate() {
-            eprintln!("  [{}] Serial: {}", i + 1, u32::from(dev.serial));
-        }
-        eprint!("Select a device [1-{}]: ", devices.len());
-        io::stderr().flush()?;
-
-        let stdin = io::stdin();
-        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-        let choice: usize = line.trim().parse().context("Invalid selection")?;
-
-        if choice < 1 || choice > devices.len() {
-            bail!("Selection out of range");
-        }
-        choice - 1
-    };
+    let labels: Vec<String> = devices
+        .iter()
+        .map(|d| format!("Serial: {}", u32::from(d.serial)))
+        .collect();
+    let auto_msg = format!("Found YubiKey with serial {}", u32::from(devices[0].serial));
+    let selected_idx = crate::ui::select(
+        &labels,
+        &format!("Select a device [1-{}]:", devices.len()),
+        Some(&auto_msg),
+    )?;
 
     let selected = &devices[selected_idx];
     let serial = selected.serial;
 
     // 4. Check if slot has a key
     let public_key = if let Some(ref pk) = selected.public_key {
-        eprintln!("Using existing key in slot.");
+        crate::ui::status("Using existing key in slot.");
         *pk
     } else {
         // Slot is empty — generate a key
-        eprintln!("No key found in slot. Generating a new ECC P-256 key...");
+        crate::ui::status("No key found in slot. Generating a new ECC P-256 key...");
 
         let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
 
-        let mgm_key = super::device::collect_mgm_key(to_mgm_algorithm(mgm_algorithm))
+        let mgm_key = crate::ui::collect_mgm_key(to_mgm_algorithm(mgm_algorithm))
             .context("Failed to collect management key")?;
 
         piv.generate_key(&mut yubikey, &mgm_key, pp, tp)
@@ -86,20 +75,11 @@ pub fn run(
     };
 
     // 5. Prompt for device name
-    eprint!(
-        "Enter a name for this device [YubiKey {}]: ",
-        u32::from(serial)
-    );
-    io::stderr().flush()?;
-
-    let stdin = io::stdin();
-    let name_line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-    let name = name_line.trim().to_string();
-    let name = if name.is_empty() {
-        format!("YubiKey {}", u32::from(serial))
-    } else {
-        name
-    };
+    let default_name = format!("YubiKey {}", u32::from(serial));
+    let name = crate::ui::prompt_line(
+        &format!("Enter a name for this device [{}]: ", default_name),
+        Some(&default_name),
+    )?;
 
     // 6. Generate master key
     let master_key = crypto::generate_master_key();
@@ -124,12 +104,12 @@ pub fn run(
     // 10. Save vault
     vault.save_to(vault_path).context("Failed to save vault")?;
 
-    eprintln!(
+    crate::ui::status(&format!(
         "Vault created at {} with device '{}' (serial {})",
         vault_path.display(),
         name,
         u32::from(serial)
-    );
+    ));
 
     Ok(())
 }

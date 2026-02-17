@@ -1043,7 +1043,7 @@ fn test_select_empty_items() {
 
 **Testing:** `cargo build` compiles. `cargo test` passes. Add a unit test for `collect_secret_value` in pipe mode (if feasible — may require integration test). At minimum, verify the functions compile and the module's public API matches the spec.
 
-### [ ] Task 12.5: Migrate cli/init.rs to use ui:: functions
+### [x] Task 12.5: Migrate cli/init.rs to use ui:: functions
 
 **What to change:**
 
