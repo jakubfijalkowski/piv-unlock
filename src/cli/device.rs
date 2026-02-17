@@ -39,32 +39,14 @@ pub fn collect_pin_if_needed(
         return Ok(None);
     }
 
-    // Try pinentry first
-    match crate::pinentry::get_pin(&crate::pinentry::PinRequest {
+    let pin = crate::ui::collect_pin(&crate::ui::PinRequest {
         title: "YubiKey PIN".to_string(),
         description: "Enter the PIN for your YubiKey".to_string(),
-        prompt: "PIN:".to_string(),
+        prompt: "PIN: ".to_string(),
         error: None,
-    }) {
-        Ok(pin) => return Ok(Some(pin)),
-        Err(crate::pinentry::PinentryError::Cancelled) => {
-            bail!("PIN entry cancelled.");
-        }
-        Err(e) => {
-            log::debug!("Pinentry unavailable ({e}), falling back to stdin");
-        }
-    }
+    })?;
 
-    // Fallback: read from stdin
-    eprint!("YubiKey PIN: ");
-    io::stderr().flush()?;
-    let stdin = io::stdin();
-    let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-    let trimmed = line.trim().to_string();
-    if trimmed.is_empty() {
-        bail!("No PIN provided.");
-    }
-    Ok(Some(Zeroizing::new(trimmed)))
+    Ok(Some(pin))
 }
 
 /// Collect management key from stdin as hex input.

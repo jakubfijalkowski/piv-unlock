@@ -844,7 +844,7 @@ fn test_select_empty_items() {
 }
 ```
 
-### [ ] Task 12.3: Absorb pinentry into ui.rs and add collect_pin
+### [x] Task 12.3: Absorb pinentry into ui.rs and add collect_pin
 
 **What to change:**
 
