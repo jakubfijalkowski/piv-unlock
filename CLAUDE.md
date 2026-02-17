@@ -111,6 +111,10 @@ Implementation is driven by `IMPLEMENTATION_PLAN.md` which is organized into pha
 
 When implementing (`/go`): do one task at a time, test thoroughly, record deviations in `DIVERGE.md`, and stop after each task.
 
+## Pre-commit Checklist
+
+Before every commit, run **`cargo clippy`** and ensure there are zero warnings. Fix all warnings before committing.
+
 ## Rust Defaults
 
 - **Edition:** 2024
@@ -119,4 +123,5 @@ When implementing (`/go`): do one task at a time, test thoroughly, record deviat
 - **Logging:** `env_logger` — default filter `error`, `-v` flag switches to `info`
 - **Crypto:** `p256` (ECDH), `aes-gcm` (symmetric encryption), `hkdf` + `sha2` (key derivation)
 - **Memory safety:** All sensitive data uses `zeroize`/`Zeroizing` types — secrets must never be logged at any level
+- **No dead code:** Do not use `#[allow(dead_code)]` — remove unused functions, methods, fields, and imports instead
 - **Testing:** Unit tests use software P-256 key pairs (no hardware); integration tests are gated behind the `integration` feature flag and require a real YubiKey with factory-default credentials
