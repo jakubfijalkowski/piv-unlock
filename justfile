@@ -22,6 +22,11 @@ test:
 test-integration:
     podman-compose -f dev/compose.yaml run --rm -T dev cargo test --features integration
 
+# Install the binary to a local path (default: ~/.local/bin)
+install prefix="~/.local/bin":
+    cargo build --release
+    install -Dm755 target/release/piv-keyring-unlock {{ prefix }}/piv-keyring-unlock
+
 # Remove the dev image and build artifacts
 clean:
     podman-compose -f dev/compose.yaml down --rmi all
