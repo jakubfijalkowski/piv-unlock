@@ -1,0 +1,372 @@
+use anyhow::{Context, Result, bail};
+use std::path::Path;
+
+use crate::crypto;
+use crate::crypto::types::MasterKey;
+use crate::piv::PivManager;
+use crate::vault::{Device, Vault};
+use super::{MgmAlgorithmArg, PinPolicyArg, TouchPolicyArg, to_mgm_algorithm, to_pin_policy, to_touch_policy};
+
+/// Decrypt the master key using any connected enrolled device.
+///
+/// Tries all connected YubiKeys that match enrolled devices (in vault
+/// enrollment order). For each, verifies the public key fingerprint matches,
+/// then attempts ECDH and master key decryption. On failure, logs a warning
+/// and continues to the next device. Returns the first successful result
+/// or a combined error with per-device failure reasons.
+pub fn decrypt_master_key(
+    vault: &Vault,
+    piv: &PivManager,
+    pin: Option<&[u8]>,
+) -> Result<MasterKey> {
+    let connected = piv
+        .list_connected()
+        .context("Failed to list connected YubiKeys")?;
+
+    // Build list of enrolled connected devices (in vault enrollment order)
+    let mut candidates: Vec<_> = Vec::new();
+    for enrolled_device in &vault.devices {
+        for yk_info in &connected {
+            if u32::from(yk_info.serial) == enrolled_device.serial {
+                candidates.push((yk_info, enrolled_device));
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        bail!(
+            "No connected YubiKey matches an enrolled device. \
+             Please insert an enrolled YubiKey and try again."
+        );
+    }
+
+    let mut failures: Vec<String> = Vec::new();
+
+    for (yk_info, enrolled_device) in &candidates {
+        let serial_u32 = u32::from(yk_info.serial);
+        log::info!(
+            "Trying device '{}' (serial {})",
+            enrolled_device.name,
+            serial_u32
+        );
+
+        // Check fingerprint match if device has a key in slot
+        if let Some(ref pk) = yk_info.public_key {
+            let connected_fp = crypto::fingerprint(pk);
+            if connected_fp != enrolled_device.public_key_fingerprint {
+                let msg = format!(
+                    "serial {}: fingerprint mismatch (slot key changed since enrollment)",
+                    serial_u32
+                );
+                log::warn!("{}", msg);
+                failures.push(msg);
+                continue;
+            }
+        }
+
+        // Attempt ECDH and decryption
+        let ephemeral_pk =
+            match crypto::parse_ephemeral_pubkey(&enrolled_device.encrypted_master_key) {
+                Ok(pk) => pk,
+                Err(e) => {
+                    let msg = format!(
+                        "serial {}: failed to parse ephemeral key: {}",
+                        serial_u32, e
+                    );
+                    log::warn!("{}", msg);
+                    failures.push(msg);
+                    continue;
+                }
+            };
+
+        let mut yubikey = match piv.open(yk_info.serial) {
+            Ok(yk) => yk,
+            Err(e) => {
+                let msg = format!("serial {}: failed to open device: {}", serial_u32, e);
+                log::warn!("{}", msg);
+                failures.push(msg);
+                continue;
+            }
+        };
+
+        let shared_secret = match piv.ecdh(&mut yubikey, pin, &ephemeral_pk) {
+            Ok(ss) => ss,
+            Err(e) => {
+                let msg = format!("serial {}: ECDH failed: {}", serial_u32, e);
+                log::warn!("{}", msg);
+                failures.push(msg);
+                continue;
+            }
+        };
+
+        match crypto::decrypt_with_shared_secret(
+            &enrolled_device.encrypted_master_key,
+            &shared_secret,
+        ) {
+            Ok(master_key) => {
+                log::info!(
+                    "Successfully decrypted master key with device serial {}",
+                    serial_u32
+                );
+                return Ok(master_key);
+            }
+            Err(e) => {
+                let msg = format!("serial {}: master key decryption failed: {}", serial_u32, e);
+                log::warn!("{}", msg);
+                failures.push(msg);
+            }
+        }
+    }
+
+    // All enrolled connected devices failed
+    let details = failures.join("; ");
+    bail!(
+        "Failed to decrypt master key with any enrolled device. Tried {} device(s): {}",
+        candidates.len(),
+        details
+    );
+}
+
+/// Run the device add command
+pub fn run_add(
+    vault_path: &Path,
+    device_name: Option<&str>,
+    pin_policy: &PinPolicyArg,
+    touch_policy: &TouchPolicyArg,
+    mgm_algorithm: &MgmAlgorithmArg,
+    piv: &PivManager,
+    pin: Option<&[u8]>,
+) -> Result<()> {
+    // 1. Load vault
+    let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+
+    // 2. Decrypt master key using an existing enrolled device
+    crate::ui::status("Decrypting master key using enrolled device...");
+    let master_key = decrypt_master_key(&vault, piv, pin)?;
+
+    // 3. List connected devices and find one not yet enrolled
+    let connected = piv
+        .list_connected()
+        .context("Failed to list connected YubiKeys")?;
+
+    let mut new_device_info = None;
+    for yk_info in &connected {
+        let serial_u32 = u32::from(yk_info.serial);
+        if !vault.has_device(serial_u32) {
+            new_device_info = Some(yk_info);
+            break;
+        }
+    }
+
+    let new_info = match new_device_info {
+        Some(info) => info,
+        None => {
+            bail!(
+                "All connected YubiKeys are already enrolled. \
+                 Please insert the new YubiKey and try again."
+            );
+        }
+    };
+
+    let serial = new_info.serial;
+    crate::ui::status(&format!(
+        "Found new YubiKey with serial {}",
+        u32::from(serial)
+    ));
+
+    // 4. Get or generate key for the new device
+    let public_key = if let Some(ref pk) = new_info.public_key {
+        crate::ui::status("Using existing key in slot.");
+        *pk
+    } else {
+        crate::ui::status("No key found in slot. Generating a new ECC P-256 key...");
+        let mut yubikey = piv.open(serial).context("Failed to open YubiKey")?;
+        let mgm_key = crate::ui::collect_mgm_key(to_mgm_algorithm(mgm_algorithm))
+            .context("Failed to collect management key")?;
+        let pp = to_pin_policy(pin_policy);
+        let tp = to_touch_policy(touch_policy);
+        piv.generate_key(&mut yubikey, &mgm_key, pp, tp)
+            .context("Failed to generate key")?
+    };
+
+    // 5. Get device name
+    let name = if let Some(n) = device_name {
+        n.to_string()
+    } else {
+        let default_name = format!("YubiKey {}", u32::from(serial));
+        crate::ui::prompt_line(
+            &format!("Enter a name for this device [{}]: ", default_name),
+            Some(&default_name),
+        )?
+    };
+
+    // 6. Encrypt master key for new device
+    let encrypted = crypto::encrypt_for_pubkey(master_key.as_ref(), &public_key)
+        .context("Failed to encrypt master key for device")?;
+
+    let fingerprint = crypto::fingerprint(&public_key);
+
+    // 7. Add device to vault and save
+    vault.set_device(Device {
+        serial: u32::from(serial),
+        name: name.clone(),
+        enrolled_at: chrono::Utc::now(),
+        public_key_fingerprint: fingerprint,
+        encrypted_master_key: encrypted,
+    });
+
+    vault.save_to(vault_path).context("Failed to save vault")?;
+
+    crate::ui::status(&format!(
+        "Device '{}' (serial {}) enrolled successfully.",
+        name,
+        u32::from(serial)
+    ));
+
+    Ok(())
+}
+
+/// Run the device list command
+pub fn run_list(vault_path: &Path) -> Result<()> {
+    let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+
+    if vault.devices.is_empty() {
+        crate::ui::output("No devices enrolled.");
+        return Ok(());
+    }
+
+    crate::ui::output(&format!("{:<12} {:<24} ENROLLED", "SERIAL", "NAME"));
+    crate::ui::output(&"-".repeat(60));
+    for device in &vault.devices {
+        crate::ui::output(&format!(
+            "{:<12} {:<24} {}",
+            device.serial,
+            device.name,
+            device.enrolled_at.format("%Y-%m-%d %H:%M:%S UTC"),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Run the device remove command
+pub fn run_remove(vault_path: &Path, serial: u32) -> Result<()> {
+    let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+
+    if !vault.has_device(serial) {
+        bail!("No device with serial {} is enrolled in the vault.", serial);
+    }
+
+    // Warn if this is the last device
+    if vault.devices.len() == 1 {
+        crate::ui::warn(
+            "This is the last enrolled device. \
+             Removing it will make the vault permanently unrecoverable!",
+        );
+        if !crate::ui::confirm_destructive("Type 'yes' to confirm removal: ")? {
+            bail!("Removal cancelled.");
+        }
+    } else if !crate::ui::confirm(
+        &format!("Remove device {} from vault? [y/N]: ", serial),
+        false,
+    )? {
+        bail!("Removal cancelled.");
+    }
+
+    let removed = vault.remove_device(serial);
+    vault.save_to(vault_path).context("Failed to save vault")?;
+
+    if let Some(dev) = removed {
+        crate::ui::status(&format!(
+            "Device '{}' (serial {}) removed.",
+            dev.name, dev.serial
+        ));
+        crate::ui::status(
+            "Note: The PIV key remains on the YubiKey. \
+             Consider rotating the master key if the device was compromised.",
+        );
+    }
+
+    Ok(())
+}
+
+/// Non-interactive device remove for testing
+#[cfg(test)]
+pub fn run_remove_non_interactive(vault_path: &Path, serial: u32) -> Result<()> {
+    let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+
+    if !vault.has_device(serial) {
+        bail!("No device with serial {} is enrolled in the vault.", serial);
+    }
+
+    vault.remove_device(serial);
+    vault.save_to(vault_path).context("Failed to save vault")?;
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::types::EciesEncryptedData;
+    use chrono::Utc;
+
+    fn make_test_vault_with_devices(count: usize) -> Vault {
+        let mut vault = Vault::new();
+        for i in 0..count {
+            vault.set_device(Device {
+                serial: 1000 + i as u32,
+                name: format!("Device {}", i + 1),
+                enrolled_at: Utc::now(),
+                public_key_fingerprint: format!("sha256:test{i}"),
+                encrypted_master_key: EciesEncryptedData {
+                    ephemeral_pubkey: "dGVzdA==".to_string(),
+                    nonce: "bm9uY2U=".to_string(),
+                    ciphertext: "Y3Q=".to_string(),
+                },
+            });
+        }
+        vault
+    }
+
+    #[test]
+    fn test_device_list_format() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+
+        let vault = make_test_vault_with_devices(2);
+        vault.save_to(&path).expect("save");
+
+        // run_list writes to stdout, just verify it doesn't error
+        run_list(&path).expect("list should succeed");
+    }
+
+    #[test]
+    fn test_device_remove_updates_vault() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+
+        let vault = make_test_vault_with_devices(2);
+        vault.save_to(&path).expect("save");
+
+        run_remove_non_interactive(&path, 1000).expect("remove");
+
+        let reloaded = Vault::load_from(&path).expect("reload");
+        assert_eq!(reloaded.devices.len(), 1);
+        assert!(!reloaded.has_device(1000));
+        assert!(reloaded.has_device(1001));
+    }
+
+    #[test]
+    fn test_device_remove_nonexistent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+
+        let vault = make_test_vault_with_devices(1);
+        vault.save_to(&path).expect("save");
+
+        let result = run_remove_non_interactive(&path, 9999);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("9999"));
+    }
+}
