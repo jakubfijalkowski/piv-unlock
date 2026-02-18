@@ -1,0 +1,48 @@
+[package]
+name = "piv-unlock"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Use git dependency until a crates.io release includes newer management-key APIs (e.g. MgmAlgorithmId).
+yubikey = { git = "https://github.com/iqlusioninc/yubikey.rs", branch = "main", features = ["untested"] }
+# Pin pre-release crypto crates to versions that are mutually compatible.
+# The yubikey git dep uses p256 0.14.0-pre.11 which pulls in pre-release
+# elliptic-curve, crypto-bigint, etc. We pin to the exact versions from
+# the yubikey crate's own Cargo.lock to ensure compatibility.
+p256 = { version = "=0.14.0-pre.11", features = ["ecdh", "arithmetic"] }
+sha2 = "=0.11.0-rc.2"
+zeroize = { version = "1", features = ["zeroize_derive"] }
+thiserror = "2"
+elliptic-curve = { version = "=0.14.0-rc.14", features = ["sec1"] }
+rand = "0.9"
+log = "0.4"
+which = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+aes-gcm = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+env_logger = "0.11"
+libc = "0.2"
+# Pin transitive pre-release deps to the exact set from yubikey's Cargo.lock.
+# Without these pins, cargo resolves to newer pre-release versions that have
+# incompatible API changes (e.g. crypto-bigint 0.7.0-rc.25+ introduces ctutils
+# with a different Choice type that breaks primefield compilation).
+crypto-bigint = { version = "=0.7.0-rc.6", features = ["rand_core"] }
+digest = "=0.11.0-rc.1"
+hkdf = "=0.13.0-rc.1"
+hmac = "=0.13.0-rc.1"
+crypto-common = "=0.2.0-rc.4"
+hybrid-array = "=0.4.0"
+rfc6979 = "=0.5.0-rc.1"
+crypto-primes = "=0.7.0-pre.3"
+
+[features]
+integration = []
+
+[dev-dependencies]
+tempfile = "3"
