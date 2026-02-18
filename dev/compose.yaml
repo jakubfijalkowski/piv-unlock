@@ -1,0 +1,29 @@
+x-podman:
+  in_pod: false
+
+services:
+  dev:
+    build:
+      context: ..
+      dockerfile: dev/Containerfile
+    image: piv-unlock-dev
+    userns_mode: keep-id
+    init: true
+    stdin_open: true
+    tty: true
+    working_dir: /workspace
+    environment:
+      - TERM=${TERM}
+      - HOME=/home/dev
+      - GIT_CONFIG_GLOBAL=/workspace/dev/gitconfig
+    volumes:
+      - ..:/workspace
+      - ${HOME}/.claude:/home/dev/.claude
+      - ${HOME}/.claude.json:/home/dev/.claude.json
+      - ${HOME}/.codex:/home/dev/.codex
+      - ${HOME}/.local/share/dev/piv-tokens:/home/dev/.local/share/dev/piv-tokens:ro
+      - cargo-cache:/home/dev/.cargo
+      - /run/pcscd/pcscd.comm:/run/pcscd/pcscd.comm:ro
+
+volumes:
+  cargo-cache:

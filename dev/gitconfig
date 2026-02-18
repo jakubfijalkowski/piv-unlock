@@ -1,0 +1,21 @@
+[user]
+    name = Jakub Fijałkowski
+    email = kuba@codinginfinity.me
+
+[core]
+    pager = cat
+
+[commit]
+    gpgsign = false
+
+[tag]
+    gpgsign = false
+
+[interactive]
+    diffFilter =
+
+[credential]
+    helper = store --file ~/.local/share/dev/piv-tokens
+
+[url "https://github.com/"]
+    insteadOf = git@github.com:

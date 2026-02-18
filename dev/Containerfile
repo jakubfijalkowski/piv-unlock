@@ -1,0 +1,43 @@
+FROM archlinux:base-devel
+
+# System packages
+RUN pacman -Syu --noconfirm \
+        pcsclite \
+        git \
+        rustup \
+        openssh \
+        yubikey-manager \
+        yubico-piv-tool \
+        neovim \
+        nodejs \
+        npm \
+    && pacman -Scc --noconfirm
+
+# Container user (UID/GID 1000 for userns keep-id compatibility)
+RUN groupadd --gid 1000 dev \
+    && useradd --uid 1000 --gid 1000 -m -s /bin/bash dev \
+    && echo "dev ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers.d/dev \
+    && chmod 0440 /etc/sudoers.d/dev
+
+RUN mkdir -p /workspace \
+    && chown -R dev:dev /workspace
+
+USER dev
+WORKDIR /home/dev
+
+ENV HOME=/home/dev
+ENV USER=dev
+ENV PATH="/home/dev/.cargo/bin:/home/dev/.local/bin:${PATH}"
+ENV EDITOR=nvim
+
+# Rust toolchain
+RUN rustup default stable
+
+# Claude Code (native installer, installs to ~/.local/bin/claude)
+RUN curl -fsSL https://claude.ai/install.sh | bash
+
+# Codex CLI (OpenAI)
+RUN npm config set prefix ~/.local && npm install -g @openai/codex
+
+WORKDIR /workspace
+CMD ["bash"]
