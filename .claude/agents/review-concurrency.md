@@ -6,13 +6,12 @@ model: opus
 ---
 
 You are reviewing concurrency and resource management in a Rust CLI application at /workspace/src/.
-Read src/piv/manager.rs, src/action/mod.rs, src/action/cmd.rs, src/keyring.rs,
-src/pinentry.rs, src/notify.rs, and src/main.rs.
+Read src/piv/manager.rs, src/action.rs, src/ui.rs (pinentry), src/vault.rs, and src/main.rs.
 
 Focus on:
 - Thread safety in the ECDH timeout implementation (manager.rs): is the scoped thread + channel
   pattern correct? What happens if the thread panics? Are there data races?
-- Child process management: are spawned processes (pinentry, gnome-keyring-daemon, notify-send,
+- Child process management: are spawned processes (pinentry, gnome-keyring-daemon,
   run-cmd commands) properly waited on? Are there zombie process risks?
 - File handle leaks: are all opened files properly closed on all paths?
 - What happens if multiple instances of the tool run concurrently? Is there vault file locking?

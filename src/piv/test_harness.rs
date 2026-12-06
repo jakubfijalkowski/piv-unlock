@@ -1,15 +1,19 @@
+use super::manager::PivManager;
 use super::types::PivConfig;
 use yubikey::piv::RetiredSlotId;
 use yubikey::{MgmKey, PinPolicy, TouchPolicy, YubiKey};
 
+/// Factory-default YubiKey PIV PIN
+pub const DEFAULT_PIN: &[u8] = b"123456";
+
 /// Slot used for integration tests (R20 to avoid interfering with production R1)
 pub const TEST_SLOT: RetiredSlotId = RetiredSlotId::R20;
 
-/// Returns a PivConfig configured for integration testing (slot=R20)
+/// Returns a `PivConfig` configured for integration testing (slot=R20)
 pub fn test_piv_config() -> PivConfig {
     PivConfig {
         slot: TEST_SLOT,
-        touch_timeout_secs: 15,
+        ..PivConfig::default()
     }
 }
 
@@ -45,11 +49,8 @@ pub fn open_test_yubikey() -> YubiKey {
 ///
 /// Returns the YubiKey (still open) and the generated public key.
 pub fn generate_test_key() -> (YubiKey, p256::PublicKey) {
-    use super::manager::PivManager;
-
     let mut yk = open_test_yubikey();
-    let config = test_piv_config();
-    let manager = PivManager::with_config(config);
+    let manager = PivManager::with_config(test_piv_config());
 
     let default_mgm = MgmKey::get_default(&yk).expect("Failed to get default mgm key");
     let pubkey = manager

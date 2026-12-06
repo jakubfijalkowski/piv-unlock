@@ -13,11 +13,10 @@ A typical use case is automatic GNOME Keyring unlock at login: store your keyrin
 - A YubiKey with PIV support (YubiKey 4, 5, or later)
 - Linux with `pcscd` running (PC/SC smart card daemon)
 - `pinentry` (from GnuPG) for secure PIN entry
-- Optional: `notify-send` for touch-required desktop notifications
 
 ## Installation
 
-Build from source (requires Rust 1.85+):
+Build from source (requires Rust 1.100+):
 
 ```sh
 cargo build --release
@@ -232,7 +231,6 @@ Policies are mandatory flags on `init` and `device add` -- there are no defaults
 
 - **No core dumps:** `PR_SET_DUMPABLE` is set to 0 at startup, preventing ptrace attachment and core dump generation.
 - **Zeroization:** All sensitive data (master keys, secret values, PINs) uses `Zeroizing<T>` types that are automatically cleared from memory when dropped.
-- **mlock:** Optional memory locking prevents sensitive pages from being swapped to disk.
 - **No logging of secrets:** Sensitive values are never written to log output at any level.
 
 ### Vault file protection

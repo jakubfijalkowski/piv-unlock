@@ -1,9 +1,8 @@
-use std::io::Write;
+use std::io::{self, Write as _};
 use std::process::{Command, Stdio};
 
-use crate::crypto;
-use crate::crypto::types::{EncryptedSecret, MasterKey};
-use crate::vault::Vault;
+use crate::crypto::types::MasterKey;
+use crate::vault::{SecretEntry, Vault};
 
 /// Result of running a command
 #[derive(Debug)]
@@ -14,29 +13,24 @@ pub struct CmdResult {
 }
 
 /// Run a command with secret piped to stdin, followed by a newline
-pub fn run_command_with_secret(
-    command: &[String],
-    secret: &[u8],
-) -> Result<CmdResult, std::io::Error> {
-    if command.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Empty command",
-        ));
-    }
+pub fn run_command_with_secret(command: &[String], secret: &[u8]) -> io::Result<CmdResult> {
+    let Some((program, args)) = command.split_first() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Empty command"));
+    };
 
-    let mut child = Command::new(&command[0])
-        .args(&command[1..])
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
 
-    // Write secret + newline to stdin
     if let Some(mut stdin) = child.stdin.take() {
-        let write_result = stdin.write_all(secret).and_then(|_| stdin.write_all(b"\n"));
+        let written = stdin
+            .write_all(secret)
+            .and_then(|()| stdin.write_all(b"\n"));
         drop(stdin); // Close stdin before checking result
-        if let Err(e) = write_result {
+        if let Err(e) = written {
             // Reap child to avoid zombie, then propagate error
             let _ = child.wait();
             return Err(e);
@@ -48,7 +42,7 @@ pub fn run_command_with_secret(
     Ok(CmdResult {
         success: output.status.success(),
         exit_code: output.status.code(),
-        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
 }
 
@@ -64,139 +58,65 @@ pub struct ActionResult {
 #[derive(Debug)]
 pub struct UnlockSummary {
     pub results: Vec<ActionResult>,
+    /// Secrets without an action
     pub skipped: usize,
 }
 
-/// Action executor with optional dry-run mode
-pub struct ActionExecutor {
-    pub dry_run: bool,
+/// Run a secret's action with the secret value on its stdin
+pub fn execute_action(secret_id: &str, action: &[String], secret_value: &[u8]) -> ActionResult {
+    let (success, message) = match run_command_with_secret(action, secret_value) {
+        Ok(result) if result.success => (true, format!("Command succeeded: {}", action.join(" "))),
+        Ok(result) => (
+            false,
+            format!(
+                "Command failed (exit {}): {}",
+                result.exit_code.unwrap_or(-1),
+                result.stderr.trim()
+            ),
+        ),
+        Err(e) => (false, format!("Failed to run command: {e}")),
+    };
+
+    ActionResult {
+        secret_id: secret_id.to_owned(),
+        success,
+        message,
+    }
 }
 
-impl ActionExecutor {
-    pub fn new(dry_run: bool) -> Self {
-        Self { dry_run }
-    }
+/// Decrypt and run every configured action in order.
+///
+/// A secret that fails to decrypt or whose action fails is reported, and
+/// the remaining actions still run.
+pub fn execute_all(vault: &Vault, master_key: &MasterKey) -> UnlockSummary {
+    let ordered = ordered_actions(vault);
+    let skipped = vault.secrets.len() - ordered.len();
 
-    /// Execute a single action for a secret
-    pub fn execute_action(
-        &self,
-        secret_id: &str,
-        action: &[String],
-        secret_value: &[u8],
-    ) -> ActionResult {
-        if self.dry_run {
-            let desc = format!("Would run: {}", action.join(" "));
-            return ActionResult {
-                secret_id: secret_id.to_string(),
-                success: true,
-                message: format!("[dry-run] {desc}"),
-            };
-        }
-
-        match run_command_with_secret(action, secret_value) {
-            Ok(result) if result.success => ActionResult {
-                secret_id: secret_id.to_string(),
-                success: true,
-                message: format!("Command succeeded: {}", action.join(" ")),
-            },
-            Ok(result) => ActionResult {
-                secret_id: secret_id.to_string(),
-                success: false,
-                message: format!(
-                    "Command failed (exit {}): {}",
-                    result.exit_code.unwrap_or(-1),
-                    result.stderr.trim()
-                ),
-            },
+    let mut results = Vec::with_capacity(ordered.len());
+    for (id, entry, action) in ordered {
+        let result = match entry.decrypt(id, master_key) {
+            Ok(secret_value) => execute_action(id, action, &secret_value),
             Err(e) => ActionResult {
-                secret_id: secret_id.to_string(),
+                secret_id: id.to_owned(),
                 success: false,
-                message: format!("Failed to run command: {e}"),
+                message: format!("Failed to decrypt secret: {e}"),
             },
-        }
+        };
+        results.push(result);
     }
 
-    /// Execute all configured actions in order
-    pub fn execute_all(&self, vault: &Vault, master_key: &MasterKey) -> UnlockSummary {
-        let ordered = collect_ordered_secrets(vault);
-        let skipped = vault.secrets.len() - ordered.len();
-
-        let mut results = Vec::new();
-
-        for (id, action, _order) in &ordered {
-            let entry = &vault.secrets[id.as_str()];
-
-            // Decrypt the secret
-            let encrypted = EncryptedSecret {
-                nonce: entry.nonce.clone(),
-                ciphertext: entry.ciphertext.clone(),
-            };
-
-            let action_json = match entry
-                .action
-                .as_ref()
-                .filter(|cmd| !cmd.is_empty())
-                .map(serde_json::to_string)
-                .transpose()
-            {
-                Ok(json) => json,
-                Err(e) => {
-                    results.push(ActionResult {
-                        secret_id: id.clone(),
-                        success: false,
-                        message: format!("Failed to serialize action for AAD: {e}"),
-                    });
-                    continue;
-                }
-            };
-
-            match crypto::decrypt_secret(
-                master_key,
-                id,
-                entry.version,
-                action_json.as_deref(),
-                &encrypted,
-            ) {
-                Ok(secret_value) => {
-                    let result = self.execute_action(id, action, &secret_value);
-                    results.push(result);
-                }
-                Err(e) => {
-                    results.push(ActionResult {
-                        secret_id: id.clone(),
-                        success: false,
-                        message: format!("Failed to decrypt secret: {e}"),
-                    });
-                }
-            }
-        }
-
-        UnlockSummary { results, skipped }
-    }
+    UnlockSummary { results, skipped }
 }
 
-/// Collect secrets with actions, sorted by execution order
-fn collect_ordered_secrets(vault: &Vault) -> Vec<(String, Vec<String>, Option<u32>)> {
-    let mut entries: Vec<(String, Vec<String>, Option<u32>)> = vault
+/// Secrets with an action, paired with that action, in execution order:
+/// by `action_order` ascending (secrets without one last), then by ID.
+pub fn ordered_actions(vault: &Vault) -> Vec<(&str, &SecretEntry, &[String])> {
+    let mut entries: Vec<_> = vault
         .secrets
         .iter()
-        .filter_map(|(id, entry)| {
-            entry
-                .action
-                .as_ref()
-                .filter(|cmd| !cmd.is_empty())
-                .map(|action| (id.clone(), action.clone(), entry.action_order))
-        })
+        .filter_map(|(id, entry)| Some((id.as_str(), entry, entry.command()?)))
         .collect();
-
-    // Sort: action_order ascending (None last), then by id
-    entries.sort_by(|a, b| match (a.2, b.2) {
-        (Some(ord_a), Some(ord_b)) => ord_a.cmp(&ord_b).then_with(|| a.0.cmp(&b.0)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.0.cmp(&b.0),
-    });
-
+    entries.sort_by_key(|&(id, entry, _)| (entry.action_order.is_none(), entry.action_order, id));
     entries
 }
 
@@ -204,8 +124,6 @@ fn collect_ordered_secrets(vault: &Vault) -> Vec<(String, Vec<String>, Option<u3
 mod tests {
     use super::*;
     use crate::crypto;
-    use crate::crypto::types::EciesEncryptedData;
-    use crate::vault::{Device, SecretEntry};
     use chrono::Utc;
 
     #[test]
@@ -238,180 +156,146 @@ mod tests {
 
     #[test]
     fn test_run_cmd_secret_on_stdin() {
-        // Use wc -c to count bytes on stdin (secret + newline)
-        let result = run_command_with_secret(&["wc".to_string(), "-c".to_string()], b"hello")
-            .expect("should succeed");
-        assert!(result.success);
+        // The command sees exactly the secret followed by a newline ("hello\n")
+        let result = run_command_with_secret(
+            &[
+                "sh".to_string(),
+                "-c".to_string(),
+                r#"[ "$(base64)" = aGVsbG8K ]"#.to_string(),
+            ],
+            b"hello",
+        )
+        .expect("should succeed");
+        assert!(result.success, "stdin mismatch: {}", result.stderr);
     }
 
-    fn make_secret_entry(action: Option<Vec<String>>, order: Option<u32>) -> SecretEntry {
-        let mk = crypto::generate_master_key();
-        let encrypted = crypto::encrypt_secret(&mk, "dummy", 1, None, b"val").expect("encrypt");
-        SecretEntry {
+    /// Add a secret holding `value`, encrypted under `master_key`.
+    fn add_secret(
+        vault: &mut Vault,
+        master_key: &MasterKey,
+        id: &str,
+        action: Option<&[&str]>,
+        order: Option<u32>,
+    ) {
+        let now = Utc::now();
+        let mut entry = SecretEntry {
             description: "test".to_string(),
-            created_at: Utc::now(),
-            modified_at: Utc::now(),
+            created_at: now,
+            modified_at: now,
             version: 1,
-            nonce: encrypted.nonce,
-            ciphertext: encrypted.ciphertext,
-            action,
+            nonce: String::new(),
+            ciphertext: String::new(),
+            action: action.map(|cmd| cmd.iter().map(ToString::to_string).collect()),
             action_order: order,
-        }
+        };
+        entry.seal(id, master_key, b"val").expect("seal");
+        vault.set_secret(id, entry);
     }
 
-    fn make_vault_with_secrets(
-        secrets: Vec<(&str, Option<Vec<String>>, Option<u32>)>,
-    ) -> Vault {
-        let mut vault = Vault::new();
-        vault.set_device(Device {
-            serial: 111,
-            name: "Test".to_string(),
-            enrolled_at: Utc::now(),
-            public_key_fingerprint: "sha256:test".to_string(),
-            encrypted_master_key: EciesEncryptedData {
-                ephemeral_pubkey: "dGVzdA==".to_string(),
-                nonce: "bm9uY2U=".to_string(),
-                ciphertext: "Y3Q=".to_string(),
-            },
-        });
-        for (id, action, order) in secrets {
-            vault
-                .secrets
-                .insert(id.to_string(), make_secret_entry(action, order));
-        }
-        vault
+    fn ordered_ids(vault: &Vault) -> Vec<&str> {
+        ordered_actions(vault)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect()
     }
 
     #[test]
     fn test_action_ordering_by_order() {
-        let vault = make_vault_with_secrets(vec![
-            ("a", Some(vec!["true".into()]), Some(10)),
-            ("b", Some(vec!["true".into()]), Some(20)),
-            ("c", Some(vec!["true".into()]), Some(5)),
-        ]);
+        let mk = crypto::generate_master_key();
+        let mut vault = Vault::new();
+        add_secret(&mut vault, &mk, "a", Some(&["true"]), Some(10));
+        add_secret(&mut vault, &mk, "b", Some(&["true"]), Some(20));
+        add_secret(&mut vault, &mk, "c", Some(&["true"]), Some(5));
 
-        let ordered = collect_ordered_secrets(&vault);
-        let ids: Vec<&str> = ordered.iter().map(|(id, _, _)| id.as_str()).collect();
-        assert_eq!(ids, vec!["c", "a", "b"]);
+        assert_eq!(ordered_ids(&vault), ["c", "a", "b"]);
     }
 
     #[test]
     fn test_action_ordering_no_order_last() {
-        let vault = make_vault_with_secrets(vec![
-            ("ordered", Some(vec!["true".into()]), Some(1)),
-            ("unordered", Some(vec!["true".into()]), None),
-        ]);
+        let mk = crypto::generate_master_key();
+        let mut vault = Vault::new();
+        add_secret(&mut vault, &mk, "unordered", Some(&["true"]), None);
+        add_secret(&mut vault, &mk, "ordered", Some(&["true"]), Some(1));
 
-        let ordered = collect_ordered_secrets(&vault);
-        let ids: Vec<&str> = ordered.iter().map(|(id, _, _)| id.as_str()).collect();
-        assert_eq!(ids, vec!["ordered", "unordered"]);
+        assert_eq!(ordered_ids(&vault), ["ordered", "unordered"]);
     }
 
     #[test]
     fn test_action_ordering_tiebreak_by_id() {
-        let vault = make_vault_with_secrets(vec![
-            ("beta", Some(vec!["true".into()]), Some(1)),
-            ("alpha", Some(vec!["true".into()]), Some(1)),
-        ]);
+        let mk = crypto::generate_master_key();
+        let mut vault = Vault::new();
+        add_secret(&mut vault, &mk, "beta", Some(&["true"]), Some(1));
+        add_secret(&mut vault, &mk, "alpha", Some(&["true"]), Some(1));
+        add_secret(&mut vault, &mk, "zeta", Some(&["true"]), None);
+        add_secret(&mut vault, &mk, "gamma", Some(&["true"]), None);
 
-        let ordered = collect_ordered_secrets(&vault);
-        let ids: Vec<&str> = ordered.iter().map(|(id, _, _)| id.as_str()).collect();
-        assert_eq!(ids, vec!["alpha", "beta"]);
+        assert_eq!(ordered_ids(&vault), ["alpha", "beta", "gamma", "zeta"]);
     }
 
     #[test]
     fn test_secrets_without_actions_skipped() {
-        let vault = make_vault_with_secrets(vec![
-            ("with-action", Some(vec!["true".into()]), Some(1)),
-            ("no-action", None, None),
-        ]);
+        let mk = crypto::generate_master_key();
+        let mut vault = Vault::new();
+        add_secret(&mut vault, &mk, "with-action", Some(&["true"]), Some(1));
+        add_secret(&mut vault, &mk, "no-action", None, None);
+        add_secret(&mut vault, &mk, "empty-action", Some(&[]), Some(2));
 
-        let ordered = collect_ordered_secrets(&vault);
-        assert_eq!(ordered.len(), 1);
-        assert_eq!(ordered[0].0, "with-action");
+        assert_eq!(ordered_ids(&vault), ["with-action"]);
     }
 
     #[test]
-    fn test_execute_action_dry_run() {
-        let executor = ActionExecutor::new(true);
-        let action = vec!["echo".to_string(), "hello".to_string()];
-        let result = executor.execute_action("test-secret", &action, b"secret");
-        assert!(result.success);
-        assert!(result.message.contains("[dry-run]"));
-        assert!(result.message.contains("echo hello"));
+    fn test_execute_action_reports_outcome() {
+        let ok = execute_action("s", &["true".to_string()], b"secret");
+        assert!(ok.success);
+        assert_eq!(ok.message, "Command succeeded: true");
+
+        let failed = execute_action("s", &["false".to_string()], b"secret");
+        assert!(!failed.success);
+        assert_eq!(failed.message, "Command failed (exit 1): ");
     }
 
     #[test]
     fn test_execute_all_failure_continues() {
         let mk = crypto::generate_master_key();
         let mut vault = Vault::new();
-        vault.set_device(Device {
-            serial: 111,
-            name: "Test".to_string(),
-            enrolled_at: Utc::now(),
-            public_key_fingerprint: "sha256:test".to_string(),
-            encrypted_master_key: EciesEncryptedData {
-                ephemeral_pubkey: "dGVzdA==".to_string(),
-                nonce: "bm9uY2U=".to_string(),
-                ciphertext: "Y3Q=".to_string(),
-            },
-        });
-
-        // Add two secrets with actions, one will fail
-        let bad_action: Vec<String> = vec!["/nonexistent/binary".to_string()];
-        let good_action: Vec<String> = vec!["true".to_string()];
-
-        let enc1 = crypto::encrypt_secret(
+        add_secret(
+            &mut vault,
             &mk,
             "bad-cmd",
-            1,
-            Some(&serde_json::to_string(&bad_action).unwrap()),
-            b"val",
-        )
-        .expect("encrypt");
-        vault.secrets.insert(
-            "bad-cmd".to_string(),
-            SecretEntry {
-                description: "Bad".to_string(),
-                created_at: Utc::now(),
-                modified_at: Utc::now(),
-                version: 1,
-                nonce: enc1.nonce,
-                ciphertext: enc1.ciphertext,
-                action: Some(bad_action),
-                action_order: Some(1),
-            },
+            Some(&["/nonexistent/binary"]),
+            Some(1),
         );
+        add_secret(&mut vault, &mk, "good-cmd", Some(&["true"]), Some(2));
+        add_secret(&mut vault, &mk, "no-action", None, None);
 
-        let enc2 = crypto::encrypt_secret(
-            &mk,
-            "good-cmd",
-            1,
-            Some(&serde_json::to_string(&good_action).unwrap()),
-            b"val",
-        )
-        .expect("encrypt");
-        vault.secrets.insert(
-            "good-cmd".to_string(),
-            SecretEntry {
-                description: "Good".to_string(),
-                created_at: Utc::now(),
-                modified_at: Utc::now(),
-                version: 1,
-                nonce: enc2.nonce,
-                ciphertext: enc2.ciphertext,
-                action: Some(good_action),
-                action_order: Some(2),
-            },
-        );
-
-        let executor = ActionExecutor::new(false);
-        let summary = executor.execute_all(&vault, &mk);
+        let summary = execute_all(&vault, &mk);
 
         assert_eq!(summary.results.len(), 2);
+        assert_eq!(summary.skipped, 1);
         // First action (bad-cmd) fails
+        assert_eq!(summary.results[0].secret_id, "bad-cmd");
         assert!(!summary.results[0].success);
         // Second action (good-cmd) still executes and succeeds
+        assert_eq!(summary.results[1].secret_id, "good-cmd");
         assert!(summary.results[1].success);
+    }
+
+    #[test]
+    fn test_execute_all_reports_decryption_failure() {
+        let mk = crypto::generate_master_key();
+        let mut vault = Vault::new();
+        add_secret(&mut vault, &mk, "s1", Some(&["true"]), None);
+
+        let summary = execute_all(&vault, &crypto::generate_master_key());
+
+        assert_eq!(summary.results.len(), 1);
+        assert!(!summary.results[0].success);
+        assert!(
+            summary.results[0]
+                .message
+                .starts_with("Failed to decrypt secret: "),
+            "unexpected message: {}",
+            summary.results[0].message
+        );
     }
 }

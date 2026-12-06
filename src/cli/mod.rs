@@ -4,8 +4,11 @@ pub mod rotate;
 pub mod secret;
 pub mod unlock;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
+
+/// Timestamp format used in command output
+const TIMESTAMP_FORMAT: &str = "%Y-%m-%d %H:%M:%S UTC";
 
 /// YubiKey PIV-based secret management for automatic keyring unlock
 #[derive(Parser, Debug)]
@@ -31,17 +34,8 @@ pub struct Cli {
 pub enum Commands {
     /// Create a new vault with the first YubiKey
     Init {
-        /// PIN policy for the PIV slot
-        #[arg(long)]
-        pin_policy: PinPolicyArg,
-
-        /// Touch policy for the PIV slot
-        #[arg(long)]
-        touch_policy: TouchPolicyArg,
-
-        /// Management key algorithm
-        #[arg(long)]
-        mgm_algorithm: MgmAlgorithmArg,
+        #[command(flatten)]
+        key_policy: KeyPolicyArgs,
     },
 
     /// Manage enrolled YubiKey devices
@@ -77,17 +71,8 @@ pub enum DeviceCommands {
         #[arg(long)]
         name: Option<String>,
 
-        /// PIN policy for the PIV slot
-        #[arg(long)]
-        pin_policy: PinPolicyArg,
-
-        /// Touch policy for the PIV slot
-        #[arg(long)]
-        touch_policy: TouchPolicyArg,
-
-        /// Management key algorithm
-        #[arg(long)]
-        mgm_algorithm: MgmAlgorithmArg,
+        #[command(flatten)]
+        key_policy: KeyPolicyArgs,
     },
 
     /// List enrolled devices
@@ -142,8 +127,24 @@ pub enum SecretCommands {
     },
 }
 
+/// Policies for a PIV key generated in an empty slot
+#[derive(Args, Debug, Clone, Copy)]
+pub struct KeyPolicyArgs {
+    /// PIN policy for the PIV slot
+    #[arg(long)]
+    pub pin_policy: PinPolicyArg,
+
+    /// Touch policy for the PIV slot
+    #[arg(long)]
+    pub touch_policy: TouchPolicyArg,
+
+    /// Management key algorithm
+    #[arg(long)]
+    pub mgm_algorithm: MgmAlgorithmArg,
+}
+
 /// PIN policy options
-#[derive(ValueEnum, Debug, Clone)]
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinPolicyArg {
     Never,
     Once,
@@ -151,7 +152,7 @@ pub enum PinPolicyArg {
 }
 
 /// Touch policy options
-#[derive(ValueEnum, Debug, Clone)]
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchPolicyArg {
     Never,
     Always,
@@ -159,7 +160,7 @@ pub enum TouchPolicyArg {
 }
 
 /// Management key algorithm options
-#[derive(ValueEnum, Debug, Clone)]
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MgmAlgorithmArg {
     Tdes,
     Aes128,
@@ -167,38 +168,40 @@ pub enum MgmAlgorithmArg {
     Aes256,
 }
 
-/// Convert CLI pin policy arg to yubikey PinPolicy
-pub fn to_pin_policy(arg: &PinPolicyArg) -> yubikey::PinPolicy {
-    match arg {
-        PinPolicyArg::Never => yubikey::PinPolicy::Never,
-        PinPolicyArg::Once => yubikey::PinPolicy::Once,
-        PinPolicyArg::Always => yubikey::PinPolicy::Always,
+impl From<PinPolicyArg> for yubikey::PinPolicy {
+    fn from(arg: PinPolicyArg) -> Self {
+        match arg {
+            PinPolicyArg::Never => Self::Never,
+            PinPolicyArg::Once => Self::Once,
+            PinPolicyArg::Always => Self::Always,
+        }
     }
 }
 
-/// Convert CLI touch policy arg to yubikey TouchPolicy
-pub fn to_touch_policy(arg: &TouchPolicyArg) -> yubikey::TouchPolicy {
-    match arg {
-        TouchPolicyArg::Never => yubikey::TouchPolicy::Never,
-        TouchPolicyArg::Always => yubikey::TouchPolicy::Always,
-        TouchPolicyArg::Cached => yubikey::TouchPolicy::Cached,
+impl From<TouchPolicyArg> for yubikey::TouchPolicy {
+    fn from(arg: TouchPolicyArg) -> Self {
+        match arg {
+            TouchPolicyArg::Never => Self::Never,
+            TouchPolicyArg::Always => Self::Always,
+            TouchPolicyArg::Cached => Self::Cached,
+        }
     }
 }
 
-/// Convert CLI management key algorithm arg to yubikey MgmAlgorithmId
-pub fn to_mgm_algorithm(arg: &MgmAlgorithmArg) -> yubikey::MgmAlgorithmId {
-    match arg {
-        MgmAlgorithmArg::Tdes => yubikey::MgmAlgorithmId::ThreeDes,
-        MgmAlgorithmArg::Aes128 => yubikey::MgmAlgorithmId::Aes128,
-        MgmAlgorithmArg::Aes192 => yubikey::MgmAlgorithmId::Aes192,
-        MgmAlgorithmArg::Aes256 => yubikey::MgmAlgorithmId::Aes256,
+impl From<MgmAlgorithmArg> for yubikey::MgmAlgorithmId {
+    fn from(arg: MgmAlgorithmArg) -> Self {
+        match arg {
+            MgmAlgorithmArg::Tdes => Self::ThreeDes,
+            MgmAlgorithmArg::Aes128 => Self::Aes128,
+            MgmAlgorithmArg::Aes192 => Self::Aes192,
+            MgmAlgorithmArg::Aes256 => Self::Aes256,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
 
     #[test]
     fn test_parse_init_requires_policies() {
@@ -220,14 +223,10 @@ mod tests {
             "aes256",
         ]);
         match cli.command {
-            Commands::Init {
-                pin_policy,
-                touch_policy,
-                mgm_algorithm,
-            } => {
-                assert!(matches!(pin_policy, PinPolicyArg::Always));
-                assert!(matches!(touch_policy, TouchPolicyArg::Cached));
-                assert!(matches!(mgm_algorithm, MgmAlgorithmArg::Aes256));
+            Commands::Init { key_policy } => {
+                assert_eq!(key_policy.pin_policy, PinPolicyArg::Always);
+                assert_eq!(key_policy.touch_policy, TouchPolicyArg::Cached);
+                assert_eq!(key_policy.mgm_algorithm, MgmAlgorithmArg::Aes256);
             }
             _ => panic!("expected Init command"),
         }
@@ -272,21 +271,37 @@ mod tests {
         ]);
         match cli.command {
             Commands::Device {
-                subcommand:
-                    DeviceCommands::Add {
-                        name,
-                        pin_policy,
-                        touch_policy,
-                        mgm_algorithm,
-                    },
+                subcommand: DeviceCommands::Add { name, key_policy },
             } => {
-                assert_eq!(name, Some("My Key".to_string()));
-                assert!(matches!(pin_policy, PinPolicyArg::Once));
-                assert!(matches!(touch_policy, TouchPolicyArg::Never));
-                assert!(matches!(mgm_algorithm, MgmAlgorithmArg::Tdes));
+                assert_eq!(name.as_deref(), Some("My Key"));
+                assert_eq!(key_policy.pin_policy, PinPolicyArg::Once);
+                assert_eq!(key_policy.touch_policy, TouchPolicyArg::Never);
+                assert_eq!(key_policy.mgm_algorithm, MgmAlgorithmArg::Tdes);
             }
             _ => panic!("expected Device Add command"),
         }
+    }
+
+    #[test]
+    fn test_policy_conversions() {
+        assert!(matches!(
+            yubikey::PinPolicy::from(PinPolicyArg::Once),
+            yubikey::PinPolicy::Once
+        ));
+        assert!(matches!(
+            yubikey::TouchPolicy::from(TouchPolicyArg::Cached),
+            yubikey::TouchPolicy::Cached
+        ));
+        assert_eq!(
+            yubikey::MgmAlgorithmId::from(MgmAlgorithmArg::Tdes),
+            yubikey::MgmAlgorithmId::ThreeDes
+        );
+    }
+
+    #[test]
+    fn test_cli_definition_is_valid() {
+        use clap::CommandFactory as _;
+        Cli::command().debug_assert();
     }
 
     #[test]
@@ -302,7 +317,7 @@ mod tests {
             Commands::Device {
                 subcommand: DeviceCommands::Remove { serial },
             } => {
-                assert_eq!(serial, 12345678);
+                assert_eq!(serial, 12_345_678);
             }
             _ => panic!("expected Device Remove command"),
         }

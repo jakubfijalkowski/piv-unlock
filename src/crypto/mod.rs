@@ -1,6 +1,7 @@
 pub mod ecies;
 pub mod error;
-pub(crate) mod kdf;
+mod gcm;
+mod kdf;
 pub mod symmetric;
 pub mod types;
 pub mod util;

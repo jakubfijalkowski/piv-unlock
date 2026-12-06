@@ -3,6 +3,7 @@ use yubikey::piv::RetiredSlotId;
 use yubikey::{PinPolicy, Serial};
 
 /// Configuration for PIV operations
+#[derive(Debug, Clone, Copy)]
 pub struct PivConfig {
     /// Slot to use for key storage (default: R1)
     pub slot: RetiredSlotId,

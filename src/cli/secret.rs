@@ -1,25 +1,13 @@
-use anyhow::{Context, Result, bail};
-use std::io::{self, Write};
+use anyhow::{Context, Result, ensure};
+use chrono::Utc;
 use std::path::Path;
 
-use crate::crypto;
-use crate::crypto::types::EncryptedSecret;
-#[cfg(test)]
+use super::TIMESTAMP_FORMAT;
+use super::device::decrypt_master_key;
 use crate::crypto::types::MasterKey;
 use crate::piv::PivManager;
+use crate::ui;
 use crate::vault::{SecretEntry, Vault};
-
-use super::device::decrypt_master_key;
-
-/// Helper: get the action JSON string for AAD binding
-fn action_json(action: Option<&Vec<String>>) -> Result<Option<String>> {
-    match action {
-        Some(cmd) if !cmd.is_empty() => Ok(Some(
-            serde_json::to_string(cmd).context("Failed to serialize action for AAD")?,
-        )),
-        _ => Ok(None),
-    }
-}
 
 /// Run the secret add command
 pub fn run_add(
@@ -33,187 +21,101 @@ pub fn run_add(
 ) -> Result<()> {
     let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
-    // Decrypt master key
-    crate::ui::status("Decrypting master key...");
+    ui::status("Decrypting master key...");
     let master_key = decrypt_master_key(&vault, piv, pin)?;
 
-    // Determine version (new or update)
-    let version = if let Some(existing) = vault.secrets.get(id) {
-        crate::ui::status(&format!(
-            "Secret '{}' already exists, updating (version {})...",
-            id,
+    if let Some(existing) = vault.secrets.get(id) {
+        ui::status(&format!(
+            "Secret '{id}' already exists, updating (version {})...",
             existing.version + 1
         ));
-        existing.version + 1
-    } else {
-        1
+    }
+
+    let description = match description {
+        Some(d) => d.to_owned(),
+        None => ui::prompt_line("Description: ", None)?,
     };
 
-    // Get description
-    let desc = if let Some(d) = description {
-        d.to_string()
-    } else {
-        crate::ui::prompt_line("Description: ", None)?
-    };
+    let secret_value = ui::collect_secret_value().context("Failed to read secret value")?;
 
-    // Get secret value from stdin
-    let secret_value = crate::ui::collect_secret_value()
-        .context("Failed to read secret value")?;
-
-    // Determine action: new action_cmd takes priority, otherwise preserve existing
-    let action = if !action_cmd.is_empty() {
-        Some(action_cmd.to_vec())
-    } else {
-        vault.secrets.get(id).and_then(|e| e.action.clone())
-    };
-
-    let order = if action_cmd.is_empty() {
-        vault.secrets.get(id).and_then(|e| e.action_order)
-    } else {
-        action_order
-    };
-
-    let aj = action_json(action.as_ref())?;
-
-    // Encrypt
-    let encrypted = crypto::encrypt_secret(
+    let version = store_secret(
+        &mut vault,
         &master_key,
         id,
-        version,
-        aj.as_deref(),
+        description,
         &secret_value,
-    )
-    .context("Failed to encrypt secret")?;
-
-    let now = chrono::Utc::now();
-    let entry = SecretEntry {
-        description: desc,
-        created_at: if version == 1 {
-            now
-        } else {
-            vault.secrets.get(id).map(|e| e.created_at).unwrap_or(now)
-        },
-        modified_at: now,
-        version,
-        nonce: encrypted.nonce,
-        ciphertext: encrypted.ciphertext,
-        action,
-        action_order: order,
-    };
-
-    vault.secrets.insert(id.to_string(), entry);
-    vault.modified_at = chrono::Utc::now();
+        action_cmd,
+        action_order,
+    )?;
     vault.save_to(vault_path).context("Failed to save vault")?;
 
-    crate::ui::status(&format!("Secret '{}' saved (version {}).", id, version));
+    ui::status(&format!("Secret '{id}' saved (version {version})."));
     Ok(())
 }
 
-/// Non-interactive secret add for testing
-#[cfg(test)]
-pub fn add_non_interactive(
+/// Encrypt `value` and store it as secret `id`, returning the stored version.
+///
+/// Updating an existing secret bumps its version and keeps its creation time.
+/// An empty `action_cmd` keeps the existing action and order (if any).
+pub(super) fn store_secret(
     vault: &mut Vault,
     master_key: &MasterKey,
     id: &str,
-    description: &str,
-    secret_value: &[u8],
-    action: Option<Vec<String>>,
+    description: String,
+    value: &[u8],
+    action_cmd: &[String],
     action_order: Option<u32>,
-) -> Result<()> {
-    let version = if let Some(existing) = vault.secrets.get(id) {
-        existing.version + 1
+) -> Result<u32> {
+    let existing = vault.secrets.get(id);
+    let version = existing.map_or(1, |e| e.version + 1);
+
+    let (action, action_order) = if action_cmd.is_empty() {
+        (
+            existing.and_then(|e| e.action.clone()),
+            existing.and_then(|e| e.action_order),
+        )
     } else {
-        1
+        (Some(action_cmd.to_vec()), action_order)
     };
 
-    // If no new action provided, preserve existing
-    let action = if action.is_some() {
-        action
-    } else {
-        vault.secrets.get(id).and_then(|e| e.action.clone())
+    let now = Utc::now();
+    let created_at = match existing {
+        Some(e) if version != 1 => e.created_at,
+        _ => now,
     };
 
-    let order = if action_order.is_some() {
-        action_order
-    } else {
-        vault.secrets.get(id).and_then(|e| e.action_order)
-    };
-
-    let aj = action_json(action.as_ref())?;
-
-    let encrypted = crypto::encrypt_secret(master_key, id, version, aj.as_deref(), secret_value)
-        .context("Failed to encrypt secret")?;
-
-    let now = chrono::Utc::now();
-    let entry = SecretEntry {
-        description: description.to_string(),
-        created_at: if version == 1 {
-            now
-        } else {
-            vault.secrets.get(id).map(|e| e.created_at).unwrap_or(now)
-        },
+    let mut entry = SecretEntry {
+        description,
+        created_at,
         modified_at: now,
         version,
-        nonce: encrypted.nonce,
-        ciphertext: encrypted.ciphertext,
+        nonce: String::new(),
+        ciphertext: String::new(),
         action,
-        action_order: order,
+        action_order,
     };
+    entry
+        .seal(id, master_key, value)
+        .context("Failed to encrypt secret")?;
 
-    vault.secrets.insert(id.to_string(), entry);
-    vault.modified_at = chrono::Utc::now();
-    Ok(())
+    vault.set_secret(id, entry);
+    Ok(version)
 }
 
 /// Run the secret get command (decrypt and output)
 pub fn run_get(vault_path: &Path, id: &str, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+    let entry = vault.secret(id)?;
 
-    let entry = vault
-        .secrets
-        .get(id)
-        .ok_or_else(|| anyhow::anyhow!("Secret '{}' not found in vault.", id))?;
-
-    // Decrypt master key
     let master_key = decrypt_master_key(&vault, piv, pin)?;
-
-    // Reconstruct EncryptedSecret
-    let encrypted = EncryptedSecret {
-        nonce: entry.nonce.clone(),
-        ciphertext: entry.ciphertext.clone(),
-    };
-
-    let aj = action_json(entry.action.as_ref())?;
-    let decrypted =
-        crypto::decrypt_secret(&master_key, id, entry.version, aj.as_deref(), &encrypted)
-            .context("Failed to decrypt secret")?;
+    let decrypted = entry
+        .decrypt(id, &master_key)
+        .context("Failed to decrypt secret")?;
 
     // Output raw bytes to stdout (preserves binary secrets and supports piping)
-    io::stdout().write_all(&decrypted)?;
-    io::stdout().write_all(b"\n")?;
+    ui::output_bytes(&decrypted)?;
 
     Ok(())
-}
-
-/// Non-interactive get for testing — returns the decrypted value
-#[cfg(test)]
-pub fn get_non_interactive(vault: &Vault, master_key: &MasterKey, id: &str) -> Result<Vec<u8>> {
-    let entry = vault
-        .secrets
-        .get(id)
-        .ok_or_else(|| anyhow::anyhow!("Secret '{}' not found.", id))?;
-
-    let encrypted = EncryptedSecret {
-        nonce: entry.nonce.clone(),
-        ciphertext: entry.ciphertext.clone(),
-    };
-
-    let aj = action_json(entry.action.as_ref())?;
-    let decrypted =
-        crypto::decrypt_secret(master_key, id, entry.version, aj.as_deref(), &encrypted)
-            .context("Failed to decrypt secret")?;
-
-    Ok(decrypted.to_vec())
 }
 
 /// Run the secret list command
@@ -221,169 +123,82 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
     if vault.secrets.is_empty() {
-        crate::ui::output("No secrets stored.");
+        ui::output("No secrets stored.");
         return Ok(());
     }
 
-    crate::ui::output(&format!(
+    ui::output(&format!(
         "{:<20} {:<30} {:<8} MODIFIED",
         "ID", "DESCRIPTION", "VERSION"
     ));
-    crate::ui::output(&"-".repeat(80));
+    ui::output(&"-".repeat(80));
 
-    let mut ids: Vec<&String> = vault.secrets.keys().collect();
-    ids.sort();
+    let mut secrets: Vec<_> = vault.secrets.iter().collect();
+    secrets.sort_unstable_by_key(|&(id, _)| id);
 
-    for id in ids {
-        let entry = &vault.secrets[id];
-        crate::ui::output(&format!(
+    for (id, entry) in secrets {
+        ui::output(&format!(
             "{:<20} {:<30} {:<8} {}",
             id,
             truncate(&entry.description, 28),
             entry.version,
-            entry.modified_at.format("%Y-%m-%d %H:%M:%S UTC"),
+            entry.modified_at.format(TIMESTAMP_FORMAT),
         ));
     }
 
     Ok(())
 }
 
+/// Shorten `s` to at most `max` characters, ending in "..." when cut.
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let end = s
-            .char_indices()
-            .nth(max - 3)
-            .map(|(i, _)| i)
-            .unwrap_or(s.len());
-        format!("{}...", &s[..end])
+        return s.to_owned();
     }
+    let end = s.char_indices().nth(max - 3).map_or(s.len(), |(i, _)| i);
+    format!("{}...", &s[..end])
 }
 
 /// Run the secret remove command
 pub fn run_remove(vault_path: &Path, id: &str) -> Result<()> {
     let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
-    if !vault.has_secret(id) {
-        bail!("Secret '{}' not found in vault.", id);
-    }
+    // Fail on an unknown ID before asking for confirmation
+    vault.secret(id)?;
 
-    if !crate::ui::confirm(&format!("Remove secret '{}'? [y/N]: ", id), false)? {
-        bail!("Removal cancelled.");
-    }
+    let confirmed = ui::confirm(&format!("Remove secret '{id}'? [y/N]: "), false)?;
+    ensure!(confirmed, "Removal cancelled.");
 
-    vault.secrets.remove(id);
-    vault.modified_at = chrono::Utc::now();
+    vault.remove_secret(id);
     vault.save_to(vault_path).context("Failed to save vault")?;
 
-    crate::ui::status(&format!("Secret '{}' removed.", id));
-    Ok(())
-}
-
-/// Non-interactive secret remove for testing
-#[cfg(test)]
-pub fn remove_non_interactive(vault_path: &Path, id: &str) -> Result<()> {
-    let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
-
-    if !vault.has_secret(id) {
-        bail!("Secret '{}' not found in vault.", id);
-    }
-
-    vault.secrets.remove(id);
-    vault.modified_at = chrono::Utc::now();
-    vault.save_to(vault_path).context("Failed to save vault")?;
-
-    Ok(())
-}
-
-/// Non-interactive set-action for testing
-#[cfg(test)]
-pub fn set_action_non_interactive(
-    vault: &mut Vault,
-    master_key: &MasterKey,
-    id: &str,
-    new_action: Option<Vec<String>>,
-    order: Option<u32>,
-) -> Result<()> {
-    if !vault.has_secret(id) {
-        bail!("Secret '{}' not found.", id);
-    }
-
-    let entry = vault.secrets.get(id).unwrap();
-
-    let encrypted = EncryptedSecret {
-        nonce: entry.nonce.clone(),
-        ciphertext: entry.ciphertext.clone(),
-    };
-
-    let old_aj = action_json(entry.action.as_ref())?;
-    let plaintext = crypto::decrypt_secret(
-        master_key,
-        id,
-        entry.version,
-        old_aj.as_deref(),
-        &encrypted,
-    )
-    .context("Failed to decrypt secret")?;
-
-    // Re-encrypt with new action AAD
-    let new_aj = action_json(new_action.as_ref())?;
-
-    let re_encrypted = crypto::encrypt_secret(
-        master_key,
-        id,
-        entry.version,
-        new_aj.as_deref(),
-        &plaintext,
-    )
-    .context("Failed to re-encrypt secret")?;
-
-    let entry = vault.secrets.get_mut(id).unwrap();
-    entry.nonce = re_encrypted.nonce;
-    entry.ciphertext = re_encrypted.ciphertext;
-    entry.action = new_action;
-    entry.action_order = if entry.action.is_some() {
-        order
-    } else {
-        None
-    };
-    entry.modified_at = chrono::Utc::now();
-    vault.modified_at = chrono::Utc::now();
-
+    ui::status(&format!("Secret '{id}' removed."));
     Ok(())
 }
 
 /// Run the secret show command (metadata only, no decryption)
 pub fn run_show(vault_path: &Path, id: &str) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+    let entry = vault.secret(id)?;
 
-    let entry = vault
-        .secrets
-        .get(id)
-        .ok_or_else(|| anyhow::anyhow!("Secret '{}' not found in vault.", id))?;
-
-    crate::ui::output(&format!("Secret: {id}"));
-    crate::ui::output(&format!("  Description: {}", entry.description));
-    crate::ui::output(&format!("  Version:     {}", entry.version));
-    crate::ui::output(&format!(
+    ui::output(&format!("Secret: {id}"));
+    ui::output(&format!("  Description: {}", entry.description));
+    ui::output(&format!("  Version:     {}", entry.version));
+    ui::output(&format!(
         "  Created:     {}",
-        entry.created_at.format("%Y-%m-%d %H:%M:%S UTC")
+        entry.created_at.format(TIMESTAMP_FORMAT)
     ));
-    crate::ui::output(&format!(
+    ui::output(&format!(
         "  Modified:    {}",
-        entry.modified_at.format("%Y-%m-%d %H:%M:%S UTC")
+        entry.modified_at.format(TIMESTAMP_FORMAT)
     ));
 
-    match &entry.action {
-        Some(cmd) if !cmd.is_empty() => {
-            crate::ui::output(&format!("  Action:      {}", cmd.join(" ")))
-        }
-        _ => crate::ui::output("  Action:      (none)"),
+    match entry.command() {
+        Some(cmd) => ui::output(&format!("  Action:      {}", cmd.join(" "))),
+        None => ui::output("  Action:      (none)"),
     }
 
     if let Some(order) = entry.action_order {
-        crate::ui::output(&format!("  Order:       {order}"));
+        ui::output(&format!("  Order:       {order}"));
     }
 
     Ok(())
@@ -393,317 +208,211 @@ pub fn run_show(vault_path: &Path, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::crypto;
-    use crate::crypto::types::EciesEncryptedData;
-    use crate::vault::Device;
 
-    fn make_test_vault() -> Vault {
-        let mut vault = Vault::new();
-        vault.set_device(Device {
-            serial: 111,
-            name: "Test".to_string(),
-            enrolled_at: chrono::Utc::now(),
-            public_key_fingerprint: "sha256:test".to_string(),
-            encrypted_master_key: EciesEncryptedData {
-                ephemeral_pubkey: "dGVzdA==".to_string(),
-                nonce: "bm9uY2U=".to_string(),
-                ciphertext: "Y3Q=".to_string(),
-            },
-        });
-        vault
+    const KEYRING_ACTION: [&str; 2] = ["gnome-keyring-daemon", "--unlock"];
+
+    fn action(cmd: &[&str]) -> Vec<String> {
+        cmd.iter().map(ToString::to_string).collect()
+    }
+
+    /// Store a secret the way `secret add` does, minus the prompts.
+    fn add(
+        vault: &mut Vault,
+        master_key: &MasterKey,
+        id: &str,
+        value: &[u8],
+        action_cmd: &[&str],
+        order: Option<u32>,
+    ) -> u32 {
+        store_secret(
+            vault,
+            master_key,
+            id,
+            format!("{id} description"),
+            value,
+            &action(action_cmd),
+            order,
+        )
+        .expect("store secret")
+    }
+
+    fn get(vault: &Vault, master_key: &MasterKey, id: &str) -> Vec<u8> {
+        let entry = vault.secret(id).expect("secret exists");
+        entry.decrypt(id, master_key).expect("decrypt").to_vec()
+    }
+
+    fn save_temp(vault: &Vault) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+        vault.save_to(&path).expect("save");
+        (dir, path)
     }
 
     #[test]
     fn test_secret_add_and_get_roundtrip() {
         let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+        let mut vault = Vault::new();
 
-        add_non_interactive(
+        let version = add(
             &mut vault,
             &master_key,
             "test-secret",
-            "Test secret",
             b"hello world",
+            &[],
             None,
-            None,
-        )
-        .expect("add");
+        );
 
-        assert!(vault.has_secret("test-secret"));
+        assert_eq!(version, 1);
         let entry = &vault.secrets["test-secret"];
         assert_eq!(entry.version, 1);
-        assert_eq!(entry.description, "Test secret");
-
-        let decrypted = get_non_interactive(&vault, &master_key, "test-secret").expect("get");
-        assert_eq!(&decrypted, b"hello world");
+        assert_eq!(entry.description, "test-secret description");
+        assert_eq!(get(&vault, &master_key, "test-secret"), b"hello world");
     }
 
     #[test]
     fn test_secret_update_increments_version() {
         let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+        let mut vault = Vault::new();
 
-        add_non_interactive(&mut vault, &master_key, "s1", "V1", b"value1", None, None)
-            .expect("add v1");
+        add(&mut vault, &master_key, "s1", b"value1", &[], None);
+        let created_at = vault.secrets["s1"].created_at;
         assert_eq!(vault.secrets["s1"].version, 1);
 
-        add_non_interactive(&mut vault, &master_key, "s1", "V2", b"value2", None, None)
-            .expect("add v2");
+        let version = add(&mut vault, &master_key, "s1", b"value2", &[], None);
+        assert_eq!(version, 2);
         assert_eq!(vault.secrets["s1"].version, 2);
-
-        let decrypted = get_non_interactive(&vault, &master_key, "s1").expect("get");
-        assert_eq!(&decrypted, b"value2");
-    }
-
-    #[test]
-    fn test_secret_get_nonexistent() {
-        let master_key = crypto::generate_master_key();
-        let vault = make_test_vault();
-
-        let result = get_non_interactive(&vault, &master_key, "nonexistent");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("not found"));
+        assert_eq!(vault.secrets["s1"].created_at, created_at);
+        assert_eq!(get(&vault, &master_key, "s1"), b"value2");
     }
 
     #[test]
     fn test_secret_list_format() {
         let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+        let mut vault = Vault::new();
+        add(&mut vault, &master_key, "secret-b", b"b", &[], None);
+        add(&mut vault, &master_key, "secret-a", b"a", &[], None);
+        let (_dir, path) = save_temp(&vault);
 
-        add_non_interactive(
-            &mut vault,
-            &master_key,
-            "secret-a",
-            "First",
-            b"a",
-            None,
-            None,
-        )
-        .expect("add a");
-        add_non_interactive(
-            &mut vault,
-            &master_key,
-            "secret-b",
-            "Second",
-            b"b",
-            None,
-            None,
-        )
-        .expect("add b");
-        add_non_interactive(
-            &mut vault,
-            &master_key,
-            "secret-c",
-            "Third",
-            b"c",
-            None,
-            None,
-        )
-        .expect("add c");
-
-        assert_eq!(vault.secrets.len(), 3);
-        let mut ids = vault.secret_ids();
-        ids.sort();
-        assert_eq!(ids, vec!["secret-a", "secret-b", "secret-c"]);
+        run_list(&path).expect("list should succeed");
     }
 
     #[test]
-    fn test_secret_remove_updates_vault() {
-        let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+    fn test_truncate() {
+        assert_eq!(truncate("short", 28), "short");
+        assert_eq!(truncate("exactly-ten", 11), "exactly-ten");
+        assert_eq!(truncate("abcdefghijkl", 8), "abcde...");
+        assert_eq!(truncate("żółćżółćżółć", 8), "żółćż...");
+    }
 
-        add_non_interactive(
-            &mut vault,
-            &master_key,
-            "to-remove",
-            "Temp",
-            b"temp",
-            None,
-            None,
-        )
-        .expect("add");
-        assert!(vault.has_secret("to-remove"));
+    #[test]
+    fn test_secret_get_nonexistent() {
+        let vault = Vault::new();
+        let (_dir, path) = save_temp(&vault);
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("vault.json");
-        vault.save_to(&path).expect("save");
-
-        remove_non_interactive(&path, "to-remove").expect("remove");
-
-        let reloaded = Vault::load_from(&path).expect("reload");
-        assert!(!reloaded.has_secret("to-remove"));
+        // Fails on lookup, before touching any hardware
+        let err = run_get(&path, "nonexistent", &PivManager::new(), None).expect_err("unknown id");
+        assert_eq!(err.to_string(), "Secret 'nonexistent' not found in vault.");
     }
 
     #[test]
     fn test_secret_remove_nonexistent() {
-        let vault = make_test_vault();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("vault.json");
-        vault.save_to(&path).expect("save");
+        let vault = Vault::new();
+        let (_dir, path) = save_temp(&vault);
 
-        let result = remove_non_interactive(&path, "no-such-secret");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("not found"));
+        // Fails before asking for confirmation
+        let err = run_remove(&path, "no-such-secret").expect_err("unknown id");
+        assert_eq!(
+            err.to_string(),
+            "Secret 'no-such-secret' not found in vault."
+        );
     }
 
     #[test]
-    fn test_set_action_and_decrypt() {
+    fn test_add_with_action() {
         let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+        let mut vault = Vault::new();
 
-        add_non_interactive(
+        add(
             &mut vault,
             &master_key,
-            "s1",
-            "Test",
-            b"secret-value",
-            None,
-            None,
-        )
-        .expect("add");
+            "with-action",
+            b"val",
+            &KEYRING_ACTION,
+            Some(10),
+        );
 
-        // Set action
-        set_action_non_interactive(
-            &mut vault,
-            &master_key,
-            "s1",
-            Some(vec![
-                "gnome-keyring-daemon".to_string(),
-                "--unlock".to_string(),
-            ]),
-            Some(1),
-        )
-        .expect("set action");
-
-        assert!(vault.secrets["s1"].action.is_some());
-        assert_eq!(vault.secrets["s1"].action_order, Some(1));
-
-        // Secret is still decryptable with the new action AAD
-        let decrypted = get_non_interactive(&vault, &master_key, "s1").expect("get");
-        assert_eq!(&decrypted, b"secret-value");
+        let entry = &vault.secrets["with-action"];
+        assert_eq!(entry.action, Some(action(&KEYRING_ACTION)));
+        assert_eq!(entry.action_order, Some(10));
+        assert_eq!(get(&vault, &master_key, "with-action"), b"val");
     }
 
     #[test]
-    fn test_set_action_change() {
+    fn test_update_without_action_keeps_action_and_order() {
         let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+        let mut vault = Vault::new();
 
-        add_non_interactive(&mut vault, &master_key, "s1", "Test", b"val", None, None)
-            .expect("add");
-
-        // Set to gnome-keyring-daemon
-        set_action_non_interactive(
+        add(
             &mut vault,
             &master_key,
             "s1",
-            Some(vec![
-                "gnome-keyring-daemon".to_string(),
-                "--unlock".to_string(),
-            ]),
+            b"old",
+            &KEYRING_ACTION,
             Some(1),
-        )
-        .expect("set keyring");
+        );
+        add(&mut vault, &master_key, "s1", b"new", &[], Some(5));
 
-        // Change to echo
-        set_action_non_interactive(
-            &mut vault,
-            &master_key,
-            "s1",
-            Some(vec!["echo".to_string()]),
-            Some(2),
-        )
-        .expect("set echo");
-
-        let decrypted = get_non_interactive(&vault, &master_key, "s1").expect("get");
-        assert_eq!(&decrypted, b"val");
+        // The order given without an action is ignored
+        let entry = &vault.secrets["s1"];
+        assert_eq!(entry.action, Some(action(&KEYRING_ACTION)));
+        assert_eq!(entry.action_order, Some(1));
+        assert_eq!(get(&vault, &master_key, "s1"), b"new");
     }
 
     #[test]
-    fn test_set_action_none_removes() {
+    fn test_update_with_new_action_replaces_action_and_order() {
         let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+        let mut vault = Vault::new();
 
-        add_non_interactive(&mut vault, &master_key, "s1", "Test", b"val", None, None)
-            .expect("add");
-
-        // Set action
-        set_action_non_interactive(
+        add(
             &mut vault,
             &master_key,
             "s1",
-            Some(vec![
-                "gnome-keyring-daemon".to_string(),
-                "--unlock".to_string(),
-            ]),
+            b"val",
+            &KEYRING_ACTION,
             Some(1),
-        )
-        .expect("set");
+        );
+        add(&mut vault, &master_key, "s1", b"val", &["echo"], None);
 
-        // Remove action
-        set_action_non_interactive(&mut vault, &master_key, "s1", None, None)
-            .expect("remove action");
-
-        assert!(vault.secrets["s1"].action.is_none());
-        assert!(vault.secrets["s1"].action_order.is_none());
-
-        let decrypted = get_non_interactive(&vault, &master_key, "s1").expect("get");
-        assert_eq!(&decrypted, b"val");
+        // The secret stays decryptable under the new action's AAD
+        let entry = &vault.secrets["s1"];
+        assert_eq!(entry.action, Some(action(&["echo"])));
+        assert_eq!(entry.action_order, None);
+        assert_eq!(get(&vault, &master_key, "s1"), b"val");
     }
 
     #[test]
     fn test_show_displays_metadata() {
         let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
-
-        add_non_interactive(
+        let mut vault = Vault::new();
+        add(
             &mut vault,
             &master_key,
             "show-test",
-            "My Description",
             b"val",
-            None,
-            None,
-        )
-        .expect("add");
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("vault.json");
-        vault.save_to(&path).expect("save");
+            &KEYRING_ACTION,
+            Some(3),
+        );
+        let (_dir, path) = save_temp(&vault);
 
         // Just verify it doesn't error
         run_show(&path, "show-test").expect("show should succeed");
     }
 
     #[test]
-    fn test_add_with_action() {
-        let master_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
-
-        add_non_interactive(
-            &mut vault,
-            &master_key,
-            "with-action",
-            "Has action",
-            b"val",
-            Some(vec![
-                "gnome-keyring-daemon".to_string(),
-                "--unlock".to_string(),
-            ]),
-            Some(10),
-        )
-        .expect("add");
-
-        let entry = &vault.secrets["with-action"];
-        assert_eq!(
-            entry.action,
-            Some(vec![
-                "gnome-keyring-daemon".to_string(),
-                "--unlock".to_string()
-            ])
-        );
-        assert_eq!(entry.action_order, Some(10));
-
-        // Verify decryption works
-        let decrypted = get_non_interactive(&vault, &master_key, "with-action").expect("get");
-        assert_eq!(&decrypted, b"val");
+    fn test_show_nonexistent() {
+        let (_dir, path) = save_temp(&Vault::new());
+        let err = run_show(&path, "missing").expect_err("unknown id");
+        assert_eq!(err.to_string(), "Secret 'missing' not found in vault.");
     }
 }

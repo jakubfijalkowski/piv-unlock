@@ -15,7 +15,7 @@ Focus on:
 - Are there any error paths that silently swallow errors (Ok(()) after ignoring Result)?
 - Resource cleanup on error: are file handles, YubiKey connections, child processes cleaned up?
 - Are temporary files cleaned up on all error paths (vault .tmp files)?
-- Graceful degradation: what happens when pinentry is unavailable? notify-send missing?
+- Graceful degradation: what happens when pinentry is unavailable?
 - Edge cases: empty vault, no devices, no secrets, concurrent access?
 - Does the application handle SIGINT/SIGTERM gracefully?
 - Are there any infinite loops or unbounded operations?

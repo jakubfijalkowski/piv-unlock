@@ -1,162 +1,123 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, ensure};
 use std::path::Path;
 
-use crate::action::ActionExecutor;
-use crate::crypto;
-use crate::crypto::types::EncryptedSecret;
+use super::device::decrypt_master_key;
+use crate::action;
 use crate::piv::PivManager;
+use crate::ui;
 use crate::vault::Vault;
 
-use super::device::decrypt_master_key;
+/// Load the vault, or `None` (after saying so) when it holds no secrets.
+fn load_vault_with_secrets(vault_path: &Path) -> Result<Option<Vault>> {
+    let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
+    if vault.secrets.is_empty() {
+        ui::status("No secrets configured. Nothing to do.");
+        return Ok(None);
+    }
+    Ok(Some(vault))
+}
 
 /// Run the unlock command (all actions)
-pub fn run(vault_path: &Path, dry_run: bool, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
-    let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
-
-    if vault.secrets.is_empty() {
-        crate::ui::status("No secrets configured. Nothing to do.");
+pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
+    let Some(vault) = load_vault_with_secrets(vault_path)? else {
         return Ok(());
-    }
-
-    // Decrypt master key (skip in dry-run to avoid needing YubiKey)
-    let master_key = if dry_run {
-        // In dry-run mode, show planned actions without decryption
-        crate::ui::status("Dry run — showing planned actions:");
-        crate::ui::blank_line();
-
-        let mut ordered: Vec<_> = vault
-            .secrets
-            .iter()
-            .filter(|(_, entry)| entry.action.as_ref().is_some_and(|cmd| !cmd.is_empty()))
-            .collect();
-        ordered.sort_by(|a, b| {
-            let ord_a = a.1.action_order;
-            let ord_b = b.1.action_order;
-            match (ord_a, ord_b) {
-                (Some(a), Some(b)) => a.cmp(&b),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            }
-            .then_with(|| a.0.cmp(b.0))
-        });
-
-        for (id, entry) in &ordered {
-            if let Some(ref action) = entry.action {
-                let desc = format!("run: {}", action.join(" "));
-                crate::ui::status(&format!("  [dry-run] {id}: {desc}"));
-            }
-        }
-
-        let no_action = vault
-            .secrets
-            .iter()
-            .filter(|(_, e)| e.action.as_ref().is_none_or(|cmd| cmd.is_empty()))
-            .count();
-        if no_action > 0 {
-            crate::ui::blank_line();
-            crate::ui::status(&format!(
-                "  {} secret(s) have no action configured.",
-                no_action
-            ));
-        }
-
-        return Ok(());
-    } else {
-        crate::ui::status("Decrypting master key...");
-        decrypt_master_key(&vault, piv, pin)?
     };
 
-    let executor = ActionExecutor::new(false);
-    let summary = executor.execute_all(&vault, &master_key);
+    ui::status("Decrypting master key...");
+    let master_key = decrypt_master_key(&vault, piv, pin)?;
 
-    // Display results
-    crate::ui::blank_line();
+    let summary = action::execute_all(&vault, &master_key);
+
+    ui::blank_line();
     for result in &summary.results {
         let icon = if result.success { "+" } else { "!" };
-        crate::ui::status(&format!(
-            "  [{}] {}: {}",
-            icon, result.secret_id, result.message
+        ui::status(&format!(
+            "  [{icon}] {}: {}",
+            result.secret_id, result.message
         ));
     }
 
-    let succeeded = summary.results.iter().filter(|r| r.success).count();
     let failed = summary.results.iter().filter(|r| !r.success).count();
+    let succeeded = summary.results.len() - failed;
 
-    crate::ui::blank_line();
-    crate::ui::status(&format!(
-        "Summary: {} succeeded, {} failed, {} skipped",
-        succeeded, failed, summary.skipped
+    ui::blank_line();
+    ui::status(&format!(
+        "Summary: {succeeded} succeeded, {failed} failed, {} skipped",
+        summary.skipped
     ));
 
-    if failed > 0 {
-        bail!("{} action(s) failed", failed);
+    ensure!(failed == 0, "{failed} action(s) failed");
+    Ok(())
+}
+
+/// Show the actions the unlock command would run, without a YubiKey
+pub fn run_dry(vault_path: &Path) -> Result<()> {
+    let Some(vault) = load_vault_with_secrets(vault_path)? else {
+        return Ok(());
+    };
+
+    ui::status("Dry run — showing planned actions:");
+    ui::blank_line();
+
+    let ordered = action::ordered_actions(&vault);
+    for (id, _, action) in &ordered {
+        ui::status(&format!("  [dry-run] {id}: run: {}", action.join(" ")));
+    }
+
+    let no_action = vault.secrets.len() - ordered.len();
+    if no_action > 0 {
+        ui::blank_line();
+        ui::status(&format!(
+            "  {no_action} secret(s) have no action configured."
+        ));
     }
 
     Ok(())
 }
 
 /// Run a single secret's action by ID
-pub fn run_single(
-    vault_path: &Path,
-    id: &str,
-    piv: &PivManager,
-    pin: Option<&[u8]>,
-) -> Result<()> {
+pub fn run_single(vault_path: &Path, id: &str, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
-    let entry = vault
-        .secrets
-        .get(id)
-        .ok_or_else(|| anyhow::anyhow!("Secret '{}' not found in vault.", id))?;
-
+    let entry = vault.secret(id)?;
     let action = entry
-        .action
-        .as_ref()
-        .filter(|cmd| !cmd.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Secret '{}' has no action configured.", id))?;
+        .command()
+        .ok_or_else(|| anyhow!("Secret '{id}' has no action configured."))?;
 
-    crate::ui::status("Decrypting master key...");
+    ui::status("Decrypting master key...");
     let master_key = decrypt_master_key(&vault, piv, pin)?;
 
-    // Decrypt the secret
-    let encrypted = EncryptedSecret {
-        nonce: entry.nonce.clone(),
-        ciphertext: entry.ciphertext.clone(),
-    };
+    let secret_value = entry
+        .decrypt(id, &master_key)
+        .context("Failed to decrypt secret")?;
 
-    let action_json = entry
-        .action
-        .as_ref()
-        .filter(|cmd| !cmd.is_empty())
-        .map(serde_json::to_string)
-        .transpose()
-        .context("Failed to serialize action for AAD")?;
+    let result = action::execute_action(id, action, &secret_value);
+    ensure!(result.success, "{}", result.message);
+    ui::status(&result.message);
+    Ok(())
+}
 
-    let secret_value = crypto::decrypt_secret(
-        &master_key,
-        id,
-        entry.version,
-        action_json.as_deref(),
-        &encrypted,
-    )
-    .context("Failed to decrypt secret")?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    // Execute the action
-    match crate::action::run_command_with_secret(action, &secret_value) {
-        Ok(result) if result.success => {
-            crate::ui::status(&format!("Command succeeded: {}", action.join(" ")));
-            Ok(())
-        }
-        Ok(result) => {
-            bail!(
-                "Command failed (exit {}): {}",
-                result.exit_code.unwrap_or(-1),
-                result.stderr.trim()
-            );
-        }
-        Err(e) => {
-            bail!("Failed to run command: {e}");
-        }
+    #[test]
+    fn test_dry_run_needs_no_yubikey() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+        Vault::new().save_to(&path).expect("save");
+
+        run_dry(&path).expect("dry run of an empty vault");
+    }
+
+    #[test]
+    fn test_run_single_unknown_secret() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+        Vault::new().save_to(&path).expect("save");
+
+        // Fails on lookup, before touching any hardware
+        let err = run_single(&path, "missing", &PivManager::new(), None).expect_err("unknown id");
+        assert_eq!(err.to_string(), "Secret 'missing' not found in vault.");
     }
 }

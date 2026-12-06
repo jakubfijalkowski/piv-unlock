@@ -1,83 +1,32 @@
 use anyhow::{Context, Result};
+use chrono::Utc;
 use std::path::Path;
 
-use crate::crypto;
-use crate::crypto::types::EncryptedSecret;
-#[cfg(test)]
-use crate::crypto::types::MasterKey;
-use crate::piv::PivManager;
-use crate::vault::{Vault, generate_master_key_id};
-
 use super::device::decrypt_master_key;
+use crate::crypto;
+use crate::crypto::types::{MasterKey, SecretValue};
+use crate::piv::PivManager;
+use crate::ui;
+use crate::vault::{Vault, generate_master_key_id};
 
 /// Run the rotate-master-key command
 pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()> {
     let mut vault = Vault::load_from(vault_path).context("Failed to load vault")?;
 
-    // 1. Decrypt current master key
-    crate::ui::status("Decrypting current master key...");
+    ui::status("Decrypting current master key...");
     let old_master_key = decrypt_master_key(&vault, piv, pin)?;
 
-    // 2. Decrypt all secrets with old master key
-    crate::ui::status(&format!("Decrypting {} secrets...", vault.secrets.len()));
-    let mut decrypted_secrets = Vec::new();
-    for (id, entry) in &vault.secrets {
-        let encrypted = EncryptedSecret {
-            nonce: entry.nonce.clone(),
-            ciphertext: entry.ciphertext.clone(),
-        };
+    ui::status(&format!("Decrypting {} secrets...", vault.secrets.len()));
+    let plaintexts = decrypt_secrets(&vault, &old_master_key)?;
 
-        let action_json = entry
-            .action
-            .as_ref()
-            .filter(|cmd| !cmd.is_empty())
-            .map(|cmd| serde_json::to_string(cmd).context("Failed to serialize action for AAD"))
-            .transpose()?;
-
-        let plaintext = crypto::decrypt_secret(
-            &old_master_key,
-            id,
-            entry.version,
-            action_json.as_deref(),
-            &encrypted,
-        )
-        .with_context(|| format!("Failed to decrypt secret '{id}'"))?;
-
-        decrypted_secrets.push((id.clone(), plaintext));
-    }
-
-    // 3. Generate new master key
     let new_master_key = crypto::generate_master_key();
     let new_key_id = generate_master_key_id();
-    crate::ui::status(&format!("Generated new master key (id: {new_key_id})"));
+    ui::status(&format!("Generated new master key (id: {new_key_id})"));
 
-    // 4. Re-encrypt all secrets with new master key
-    for (id, plaintext) in &decrypted_secrets {
-        let entry = vault.secrets.get_mut(id).expect("secret exists");
+    encrypt_secrets(&mut vault, &new_master_key, &plaintexts)?;
 
-        let action_json = entry
-            .action
-            .as_ref()
-            .filter(|cmd| !cmd.is_empty())
-            .map(|cmd| serde_json::to_string(cmd).context("Failed to serialize action for AAD"))
-            .transpose()?;
-
-        let re_encrypted = crypto::encrypt_secret(
-            &new_master_key,
-            id,
-            entry.version,
-            action_json.as_deref(),
-            plaintext,
-        )
-        .with_context(|| format!("Failed to re-encrypt secret '{id}'"))?;
-
-        entry.nonce = re_encrypted.nonce;
-        entry.ciphertext = re_encrypted.ciphertext;
-        // Version is preserved
-    }
-
-    // 5. Re-encrypt master key for each enrolled device
-    crate::ui::status(&format!(
+    // Re-encrypt master key for each enrolled device that is connected
+    ui::status(&format!(
         "Re-encrypting master key for {} devices...",
         vault.devices.len()
     ));
@@ -85,213 +34,149 @@ pub fn run(vault_path: &Path, piv: &PivManager, pin: Option<&[u8]>) -> Result<()
         .list_connected()
         .context("Failed to list connected YubiKeys")?;
 
-    let mut skipped = Vec::new();
+    let mut unreachable = Vec::new();
     for device in &mut vault.devices {
-        // Find the connected device with matching serial to get its public key
-        let yk_info = connected
+        let Some(yk_info) = connected
             .iter()
-            .find(|c| u32::from(c.serial) == device.serial);
+            .find(|c| u32::from(c.serial) == device.serial)
+        else {
+            ui::warn(&format!(
+                "Device '{}' (serial {}) is not connected. It will lose access to the vault!",
+                device.name, device.serial
+            ));
+            unreachable.push(device.serial);
+            continue;
+        };
 
-        match yk_info {
-            Some(info) => {
-                let pubkey = match &info.public_key {
-                    Some(pk) => pk,
-                    None => {
-                        crate::ui::warn(&format!(
-                            "Device '{}' (serial {}) is connected but has no key in slot. Skipping.",
-                            device.name, device.serial
-                        ));
-                        skipped.push(device.serial);
-                        continue;
-                    }
-                };
+        let Some(public_key) = &yk_info.public_key else {
+            ui::warn(&format!(
+                "Device '{}' (serial {}) is connected but has no key in slot. Skipping.",
+                device.name, device.serial
+            ));
+            unreachable.push(device.serial);
+            continue;
+        };
 
-                let encrypted = crypto::encrypt_for_pubkey(new_master_key.as_ref(), pubkey)
-                    .with_context(|| {
-                        format!("Failed to encrypt master key for device '{}'", device.name)
-                    })?;
-                device.encrypted_master_key = encrypted;
-                crate::ui::status(&format!(
-                    "  Updated device '{}' (serial {})",
-                    device.name, device.serial
-                ));
-            }
-            None => {
-                crate::ui::warn(&format!(
-                    "Device '{}' (serial {}) is not connected. It will lose access to the vault!",
-                    device.name, device.serial
-                ));
-                skipped.push(device.serial);
-            }
-        }
-    }
-
-    // Remove skipped devices
-    if !skipped.is_empty() {
-        crate::ui::status(&format!(
-            "Removing {} unreachable device(s) from vault.",
-            skipped.len()
+        device.encrypted_master_key = crypto::encrypt_for_pubkey(&new_master_key[..], public_key)
+            .with_context(|| {
+            format!("Failed to encrypt master key for device '{}'", device.name)
+        })?;
+        ui::status(&format!(
+            "  Updated device '{}' (serial {})",
+            device.name, device.serial
         ));
-        vault.devices.retain(|d| !skipped.contains(&d.serial));
     }
 
-    // 6. Update vault metadata
-    vault.master_key_id = new_key_id;
-    vault.modified_at = chrono::Utc::now();
+    if !unreachable.is_empty() {
+        ui::status(&format!(
+            "Removing {} unreachable device(s) from vault.",
+            unreachable.len()
+        ));
+        vault.devices.retain(|d| !unreachable.contains(&d.serial));
+    }
 
-    // 7. Save
+    vault.master_key_id = new_key_id;
+    vault.modified_at = Utc::now();
     vault.save_to(vault_path).context("Failed to save vault")?;
 
-    crate::ui::status("Master key rotation complete.");
+    ui::status("Master key rotation complete.");
     Ok(())
 }
 
-/// Non-interactive rotation for testing (no device connectivity check needed)
-#[cfg(test)]
-pub fn rotate_non_interactive(
+/// Decrypt every secret in the vault, failing on the first one that does not decrypt.
+fn decrypt_secrets(vault: &Vault, master_key: &MasterKey) -> Result<Vec<(String, SecretValue)>> {
+    vault
+        .secrets
+        .iter()
+        .map(|(id, entry)| {
+            let plaintext = entry
+                .decrypt(id, master_key)
+                .with_context(|| format!("Failed to decrypt secret '{id}'"))?;
+            Ok((id.clone(), plaintext))
+        })
+        .collect()
+}
+
+/// Re-encrypt each decrypted secret under `master_key`, preserving its version.
+fn encrypt_secrets(
     vault: &mut Vault,
-    old_master_key: &MasterKey,
-    new_master_key: &MasterKey,
+    master_key: &MasterKey,
+    plaintexts: &[(String, SecretValue)],
 ) -> Result<()> {
-    // Decrypt all secrets with old key
-    let mut decrypted = Vec::new();
-    for (id, entry) in &vault.secrets {
-        let encrypted = EncryptedSecret {
-            nonce: entry.nonce.clone(),
-            ciphertext: entry.ciphertext.clone(),
-        };
-
-        let action_json = entry
-            .action
-            .as_ref()
-            .filter(|cmd| !cmd.is_empty())
-            .map(|cmd| serde_json::to_string(cmd).context("Failed to serialize action for AAD"))
-            .transpose()?;
-
-        let plaintext = crypto::decrypt_secret(
-            old_master_key,
-            id,
-            entry.version,
-            action_json.as_deref(),
-            &encrypted,
-        )
-        .with_context(|| format!("Failed to decrypt secret '{id}'"))?;
-
-        decrypted.push((id.clone(), plaintext));
+    for (id, plaintext) in plaintexts {
+        let entry = vault
+            .secrets
+            .get_mut(id)
+            .expect("plaintexts were decrypted from this vault");
+        entry
+            .seal(id, master_key, plaintext)
+            .with_context(|| format!("Failed to re-encrypt secret '{id}'"))?;
     }
-
-    // Re-encrypt all with new key
-    for (id, plaintext) in &decrypted {
-        let entry = vault.secrets.get_mut(id).expect("secret exists");
-
-        let action_json = entry
-            .action
-            .as_ref()
-            .filter(|cmd| !cmd.is_empty())
-            .map(|cmd| serde_json::to_string(cmd).context("Failed to serialize action for AAD"))
-            .transpose()?;
-
-        let re_encrypted = crypto::encrypt_secret(
-            new_master_key,
-            id,
-            entry.version,
-            action_json.as_deref(),
-            plaintext,
-        )
-        .with_context(|| format!("Failed to re-encrypt secret '{id}'"))?;
-
-        entry.nonce = re_encrypted.nonce;
-        entry.ciphertext = re_encrypted.ciphertext;
-    }
-
-    vault.master_key_id = generate_master_key_id();
-    vault.modified_at = chrono::Utc::now();
-
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::secret::{add_non_interactive, get_non_interactive};
-    use crate::crypto;
-    use crate::crypto::types::EciesEncryptedData;
-    use crate::vault::Device;
+    use crate::cli::secret::store_secret;
 
-    fn make_test_vault() -> Vault {
-        let mut vault = Vault::new();
-        vault.set_device(Device {
-            serial: 111,
-            name: "Test".to_string(),
-            enrolled_at: chrono::Utc::now(),
-            public_key_fingerprint: "sha256:test".to_string(),
-            encrypted_master_key: EciesEncryptedData {
-                ephemeral_pubkey: "dGVzdA==".to_string(),
-                nonce: "bm9uY2U=".to_string(),
-                ciphertext: "Y3Q=".to_string(),
-            },
-        });
-        vault
+    fn add(vault: &mut Vault, master_key: &MasterKey, id: &str, value: &[u8]) {
+        store_secret(vault, master_key, id, id.to_owned(), value, &[], None).expect("store");
+    }
+
+    /// The secret-layer half of `run`: move every secret to a new master key.
+    fn rotate_secrets(vault: &mut Vault, old: &MasterKey, new: &MasterKey) {
+        let plaintexts = decrypt_secrets(vault, old).expect("decrypt");
+        encrypt_secrets(vault, new, &plaintexts).expect("re-encrypt");
+    }
+
+    fn get(vault: &Vault, master_key: &MasterKey, id: &str) -> Result<Vec<u8>> {
+        Ok(vault.secret(id)?.decrypt(id, master_key)?.to_vec())
     }
 
     #[test]
     fn test_rotate_master_key() {
         let old_key = crypto::generate_master_key();
         let new_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+        let mut vault = Vault::new();
 
-        // Add 2 secrets
-        add_non_interactive(&mut vault, &old_key, "s1", "Secret 1", b"value-one", None, None)
-            .expect("add s1");
-        add_non_interactive(&mut vault, &old_key, "s2", "Secret 2", b"value-two", None, None)
-            .expect("add s2");
+        add(&mut vault, &old_key, "s1", b"value-one");
+        add(&mut vault, &old_key, "s2", b"value-two");
 
-        let old_key_id = vault.master_key_id.clone();
+        rotate_secrets(&mut vault, &old_key, &new_key);
 
-        // Rotate
-        rotate_non_interactive(&mut vault, &old_key, &new_key).expect("rotate");
-
-        // Key ID changed
-        assert_ne!(vault.master_key_id, old_key_id);
-
-        // Secrets are still decryptable with the new key
-        let d1 = get_non_interactive(&vault, &new_key, "s1").expect("get s1");
-        assert_eq!(&d1, b"value-one");
-
-        let d2 = get_non_interactive(&vault, &new_key, "s2").expect("get s2");
-        assert_eq!(&d2, b"value-two");
+        // Secrets are decryptable with the new key
+        assert_eq!(get(&vault, &new_key, "s1").expect("get s1"), b"value-one");
+        assert_eq!(get(&vault, &new_key, "s2").expect("get s2"), b"value-two");
 
         // Secrets are NOT decryptable with the old key
-        let result = get_non_interactive(&vault, &old_key, "s1");
-        assert!(result.is_err());
+        assert!(get(&vault, &old_key, "s1").is_err());
     }
 
     #[test]
     fn test_rotate_preserves_secret_versions() {
         let old_key = crypto::generate_master_key();
         let new_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+        let mut vault = Vault::new();
 
-        add_non_interactive(&mut vault, &old_key, "s1", "V1", b"val1", None, None)
-            .expect("add v1");
-        add_non_interactive(&mut vault, &old_key, "s1", "V2", b"val2", None, None)
-            .expect("add v2");
+        add(&mut vault, &old_key, "s1", b"val1");
+        add(&mut vault, &old_key, "s1", b"val2");
         assert_eq!(vault.secrets["s1"].version, 2);
 
-        rotate_non_interactive(&mut vault, &old_key, &new_key).expect("rotate");
+        rotate_secrets(&mut vault, &old_key, &new_key);
 
         assert_eq!(vault.secrets["s1"].version, 2);
+        assert_eq!(get(&vault, &new_key, "s1").expect("get"), b"val2");
     }
 
     #[test]
-    fn test_rotate_changes_master_key_id() {
-        let old_key = crypto::generate_master_key();
-        let new_key = crypto::generate_master_key();
-        let mut vault = make_test_vault();
+    fn test_decrypt_secrets_names_failing_secret() {
+        let key = crypto::generate_master_key();
+        let mut vault = Vault::new();
+        add(&mut vault, &key, "s1", b"value");
 
-        let before = vault.master_key_id.clone();
-        rotate_non_interactive(&mut vault, &old_key, &new_key).expect("rotate");
-        assert_ne!(vault.master_key_id, before);
-        assert_eq!(vault.master_key_id.len(), 8);
+        let err =
+            decrypt_secrets(&vault, &crypto::generate_master_key()).expect_err("wrong master key");
+        assert_eq!(err.to_string(), "Failed to decrypt secret 's1'");
     }
 }

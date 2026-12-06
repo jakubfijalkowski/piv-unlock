@@ -1,5 +1,13 @@
+//! All user interaction: console output, prompts, and PIN/secret collection.
+
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "this module is the single place that writes to the console"
+)]
+
 use anyhow::{Context, Result, bail};
-use std::io::{self, BufRead, BufReader, Read as _, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal as _, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use zeroize::Zeroizing;
@@ -12,6 +20,13 @@ pub fn output(msg: &str) {
     println!("{msg}");
 }
 
+/// Write raw bytes and a newline to stdout (keeps binary data intact for piping).
+pub fn output_bytes(data: &[u8]) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(data)?;
+    stdout.write_all(b"\n")
+}
+
 /// Print a status message to stderr.
 pub fn status(msg: &str) {
     eprintln!("{msg}");
@@ -20,6 +35,11 @@ pub fn status(msg: &str) {
 /// Print a warning message to stderr with "WARNING: " prefix.
 pub fn warn(msg: &str) {
     eprintln!("WARNING: {msg}");
+}
+
+/// Print a fatal error message to stderr with "Error: " prefix.
+pub fn error(msg: &str) {
+    eprintln!("Error: {msg}");
 }
 
 /// Print a blank line to stderr.
@@ -35,6 +55,23 @@ pub fn init_logging(verbose: bool) {
         .init();
 }
 
+/// Print `prompt` to stderr without a trailing newline.
+fn prompt(prompt: &str) -> io::Result<()> {
+    eprint!("{prompt}");
+    io::stderr().flush()
+}
+
+/// Read one line from stdin without its line ending; empty at end of input.
+fn read_line() -> io::Result<Zeroizing<String>> {
+    let line = io::stdin().lock().lines().next().transpose()?;
+    Ok(Zeroizing::new(line.unwrap_or_default()))
+}
+
+/// Read one line from stdin, trimmed, keeping every copy zeroizing.
+fn read_trimmed_line() -> io::Result<Zeroizing<String>> {
+    Ok(Zeroizing::new(read_line()?.trim().to_owned()))
+}
+
 /// RAII guard that restores terminal echo on drop.
 struct EchoGuard {
     fd: i32,
@@ -43,8 +80,9 @@ struct EchoGuard {
 
 impl Drop for EchoGuard {
     fn drop(&mut self) {
+        // SAFETY: `old_termios` was filled in by a successful `tcgetattr` on `fd`.
         unsafe {
-            libc::tcsetattr(self.fd, libc::TCSANOW, &self.old_termios);
+            libc::tcsetattr(self.fd, libc::TCSANOW, &raw const self.old_termios);
         }
     }
 }
@@ -54,65 +92,56 @@ impl Drop for EchoGuard {
 /// Prints `prompt` to stderr, disables terminal echo, reads one line,
 /// restores echo, and prints a newline to stderr.
 /// In pipe mode or if tcgetattr fails: reads normally without echo manipulation.
-pub fn read_hidden(prompt: &str) -> Result<Zeroizing<String>> {
-    eprint!("{prompt}");
-    io::stderr().flush()?;
+pub fn read_hidden(prompt_text: &str) -> Result<Zeroizing<String>> {
+    prompt(prompt_text)?;
 
-    let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
-    if !is_tty {
-        let stdin = io::stdin();
-        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-        return Ok(Zeroizing::new(line.trim().to_string()));
+    if !io::stdin().is_terminal() {
+        return Ok(read_trimmed_line()?);
     }
 
+    let fd = libc::STDIN_FILENO;
+    // SAFETY: `termios` is a plain C struct for which all-zero bytes are a valid value.
+    let mut old_termios: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is open and `old_termios` is a valid, writable `termios`.
+    if unsafe { libc::tcgetattr(fd, &raw mut old_termios) } != 0 {
+        // Fallback to regular read
+        let line = read_trimmed_line()?;
+        eprintln!();
+        return Ok(line);
+    }
+
+    let mut new_termios = old_termios;
+    new_termios.c_lflag &= !libc::ECHO;
+    // SAFETY: `fd` is open and `new_termios` is a valid `termios`.
     unsafe {
-        let mut old_termios = std::mem::MaybeUninit::zeroed().assume_init();
-        if libc::tcgetattr(libc::STDIN_FILENO, &mut old_termios) != 0 {
-            // Fallback to regular read
-            let stdin = io::stdin();
-            let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-            eprintln!();
-            return Ok(Zeroizing::new(line.trim().to_string()));
-        }
-
-        let mut new_termios = old_termios;
-        new_termios.c_lflag &= !libc::ECHO;
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &new_termios);
-
-        // EchoGuard ensures restoration even if read panics
-        let _guard = EchoGuard {
-            fd: libc::STDIN_FILENO,
-            old_termios,
-        };
-
-        let stdin = io::stdin();
-        let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-        eprintln!(); // newline after hidden input
-
-        // Guard drops here, restoring echo
-        Ok(Zeroizing::new(line.trim().to_string()))
+        libc::tcsetattr(fd, libc::TCSANOW, &raw const new_termios);
     }
+
+    // EchoGuard restores echo even if the read fails or panics
+    let _guard = EchoGuard { fd, old_termios };
+
+    let line = read_trimmed_line()?;
+    eprintln!(); // newline after hidden input
+    Ok(line)
 }
 
 /// Prompt for a line of text input.
 ///
 /// Prints `prompt` to stderr, reads one line from stdin.
 /// Returns the trimmed line. If empty and `default` is provided, returns the default.
-pub fn prompt_line(prompt: &str, default: Option<&str>) -> Result<String> {
-    eprint!("{prompt}");
-    io::stderr().flush()?;
+pub fn prompt_line(prompt_text: &str, default: Option<&str>) -> Result<String> {
+    prompt(prompt_text)?;
 
-    let stdin = io::stdin();
-    let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-    let trimmed = line.trim().to_string();
+    let line = read_line()?;
+    let trimmed = line.trim();
 
     if trimmed.is_empty()
         && let Some(d) = default
     {
-        return Ok(d.to_string());
+        return Ok(d.to_owned());
     }
 
-    Ok(trimmed)
+    Ok(trimmed.to_owned())
 }
 
 /// Ask a yes/no confirmation question.
@@ -120,12 +149,10 @@ pub fn prompt_line(prompt: &str, default: Option<&str>) -> Result<String> {
 /// The caller includes [Y/n] or [y/N] hint in the prompt string.
 /// Returns true for "y"/"yes" (case-insensitive), false otherwise.
 /// Empty input returns based on `default_yes`.
-pub fn confirm(prompt: &str, default_yes: bool) -> Result<bool> {
-    eprint!("{prompt}");
-    io::stderr().flush()?;
+pub fn confirm(prompt_text: &str, default_yes: bool) -> Result<bool> {
+    prompt(prompt_text)?;
 
-    let stdin = io::stdin();
-    let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
+    let line = read_line()?;
     let trimmed = line.trim();
 
     if trimmed.is_empty() {
@@ -138,14 +165,9 @@ pub fn confirm(prompt: &str, default_yes: bool) -> Result<bool> {
 /// Ask for explicit "yes" confirmation for destructive operations.
 ///
 /// Returns true only if the user types exactly "yes" (case-sensitive).
-pub fn confirm_destructive(prompt: &str) -> Result<bool> {
-    eprint!("{prompt}");
-    io::stderr().flush()?;
-
-    let stdin = io::stdin();
-    let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-
-    Ok(line.trim() == "yes")
+pub fn confirm_destructive(prompt_text: &str) -> Result<bool> {
+    prompt(prompt_text)?;
+    Ok(read_line()?.trim() == "yes")
 }
 
 /// Present a numbered menu and get a selection.
@@ -156,36 +178,31 @@ pub fn confirm_destructive(prompt: &str) -> Result<bool> {
 /// Returns 0-based index of selected item.
 pub fn select(
     items: &[String],
-    prompt: &str,
+    prompt_text: &str,
     auto_select_message: Option<&str>,
 ) -> Result<usize> {
     anyhow::ensure!(!items.is_empty(), "No items to select from");
 
-    if items.len() == 1 {
-        let msg = auto_select_message.unwrap_or(&items[0]);
-        status(msg);
+    if let [only] = items {
+        status(auto_select_message.unwrap_or(only.as_str()));
         return Ok(0);
     }
 
     for (i, item) in items.iter().enumerate() {
-        eprintln!("  [{}] {}", i + 1, item);
+        eprintln!("  [{}] {item}", i + 1);
     }
 
-    eprint!("{prompt} ");
-    io::stderr().flush()?;
+    prompt(&format!("{prompt_text} "))?;
 
-    let stdin = io::stdin();
-    let line = stdin.lock().lines().next().unwrap_or(Ok(String::new()))?;
-    let choice: usize = line.trim().parse().context("Invalid selection")?;
-
-    if choice < 1 || choice > items.len() {
+    let choice: usize = read_line()?.trim().parse().context("Invalid selection")?;
+    if !(1..=items.len()).contains(&choice) {
         bail!("Selection out of range");
     }
 
     Ok(choice - 1)
 }
 
-// --- Pinentry types and functions (absorbed from pinentry.rs) ---
+// --- Pinentry (raw Assuan protocol) ---
 
 /// Errors from pinentry operations
 #[derive(Debug, thiserror::Error)]
@@ -197,7 +214,7 @@ pub enum PinentryError {
     #[error("Pinentry protocol error: {0}")]
     Protocol(String),
     #[error("I/O error communicating with pinentry: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 }
 
 /// Request parameters for a pinentry dialog
@@ -226,7 +243,6 @@ const PINENTRY_CANDIDATES: &[&str] = &[
 /// Checks `$PINENTRY_PROGRAM` first, then searches for common pinentry
 /// variants in `$PATH`.
 fn find_pinentry() -> Result<PathBuf, PinentryError> {
-    // Check $PINENTRY_PROGRAM first
     if let Ok(prog) = std::env::var("PINENTRY_PROGRAM") {
         let path = PathBuf::from(&prog);
         if path.exists() {
@@ -238,14 +254,10 @@ fn find_pinentry() -> Result<PathBuf, PinentryError> {
         }
     }
 
-    // Search for known pinentry binaries
-    for candidate in PINENTRY_CANDIDATES {
-        if let Ok(path) = which::which(candidate) {
-            return Ok(path);
-        }
-    }
-
-    Err(PinentryError::NotFound)
+    PINENTRY_CANDIDATES
+        .iter()
+        .find_map(|candidate| which::which(candidate).ok())
+        .ok_or(PinentryError::NotFound)
 }
 
 /// Escape a string for the assuan protocol.
@@ -266,15 +278,16 @@ fn assuan_escape(s: &str) -> String {
 
 /// Build the assuan command sequence for a pinentry session.
 fn build_commands(request: &PinRequest) -> Vec<String> {
-    let mut cmds = Vec::new();
-    cmds.push(format!("SETTITLE {}", assuan_escape(&request.title)));
-    cmds.push(format!("SETDESC {}", assuan_escape(&request.description)));
-    cmds.push(format!("SETPROMPT {}", assuan_escape(&request.prompt)));
-    if let Some(ref err) = request.error {
+    let mut cmds = vec![
+        format!("SETTITLE {}", assuan_escape(&request.title)),
+        format!("SETDESC {}", assuan_escape(&request.description)),
+        format!("SETPROMPT {}", assuan_escape(&request.prompt)),
+    ];
+    if let Some(err) = &request.error {
         cmds.push(format!("SETERROR {}", assuan_escape(err)));
     }
-    cmds.push("GETPIN".to_string());
-    cmds.push("BYE".to_string());
+    cmds.push("GETPIN".to_owned());
+    cmds.push("BYE".to_owned());
     cmds
 }
 
@@ -299,48 +312,54 @@ fn pinentry_get_pin(request: &PinRequest) -> Result<Zeroizing<String>, PinentryE
         .ok_or_else(|| PinentryError::Protocol("Failed to open stdout from pinentry".into()))?;
     let mut reader = BufReader::new(stdout);
 
+    // The buffer holds the PIN after GETPIN, so it is zeroized on drop
+    let mut line = Zeroizing::new(String::new());
+
     // Read initial greeting (OK line)
-    let mut line = String::new();
     reader.read_line(&mut line)?;
     if !line.starts_with("OK") {
         return Err(PinentryError::Protocol(format!(
-            "Expected OK greeting, got: {line}"
+            "Expected OK greeting, got: {}",
+            line.as_str()
         )));
     }
 
     let mut result = None;
 
     for cmd in &commands {
-        // Send command
         writeln!(stdin, "{cmd}")?;
         stdin.flush()?;
 
-        // Read response
         line.clear();
         reader.read_line(&mut line)?;
 
-        if cmd == "GETPIN" {
-            if line.starts_with("D ") {
-                let value = line[2..].trim_end().to_string();
-                result = Some(Zeroizing::new(value));
-                // Read the trailing OK
-                line.clear();
-                reader.read_line(&mut line)?;
-            } else if line.starts_with("OK") {
-                result = Some(Zeroizing::new(String::new()));
-            } else if line.contains("cancelled") || line.contains("cancel") {
-                return Err(PinentryError::Cancelled);
-            } else {
+        match cmd.as_str() {
+            "GETPIN" => {
+                if let Some(value) = line.strip_prefix("D ") {
+                    result = Some(Zeroizing::new(value.trim_end().to_owned()));
+                    // Read the trailing OK
+                    line.clear();
+                    reader.read_line(&mut line)?;
+                } else if line.starts_with("OK") {
+                    result = Some(Zeroizing::new(String::new()));
+                } else if line.contains("cancel") {
+                    return Err(PinentryError::Cancelled);
+                } else {
+                    return Err(PinentryError::Protocol(format!(
+                        "Unexpected GETPIN response: {}",
+                        line.as_str()
+                    )));
+                }
+            }
+            // BYE response is OK or ignored
+            "BYE" => {}
+            _ if !line.starts_with("OK") => {
                 return Err(PinentryError::Protocol(format!(
-                    "Unexpected GETPIN response: {line}"
+                    "Command {cmd:?} failed: {}",
+                    line.as_str()
                 )));
             }
-        } else if cmd == "BYE" {
-            // BYE response is OK or ignored
-        } else if !line.starts_with("OK") {
-            return Err(PinentryError::Protocol(format!(
-                "Command {cmd:?} failed: {line}"
-            )));
+            _ => {}
         }
     }
 
@@ -354,7 +373,7 @@ fn pinentry_get_pin(request: &PinRequest) -> Result<Zeroizing<String>, PinentryE
 ///
 /// 1. Attempts pinentry GUI. If successful, returns PIN.
 /// 2. If user cancels pinentry, returns error (no fallback).
-/// 3. If pinentry unavailable or protocol error, falls back to read_hidden().
+/// 3. If pinentry unavailable or protocol error, falls back to `read_hidden()`.
 pub fn collect_pin(request: &PinRequest) -> Result<Zeroizing<String>> {
     match pinentry_get_pin(request) {
         Ok(pin) => Ok(pin),
@@ -375,9 +394,7 @@ pub fn collect_pin(request: &PinRequest) -> Result<Zeroizing<String>> {
 /// TTY mode: hidden prompt with double-entry confirmation.
 /// Pipe mode: read all bytes until EOF, trim trailing newline.
 pub fn collect_secret_value() -> Result<Zeroizing<Vec<u8>>> {
-    let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
-
-    if is_tty {
+    if io::stdin().is_terminal() {
         let first = read_hidden("Enter secret value: ")?;
         let second = read_hidden("Confirm secret value: ")?;
 
@@ -387,7 +404,7 @@ pub fn collect_secret_value() -> Result<Zeroizing<Vec<u8>>> {
 
         Ok(Zeroizing::new(first.as_bytes().to_vec()))
     } else {
-        let mut buf = Vec::new();
+        let mut buf = Zeroizing::new(Vec::new());
         io::stdin().read_to_end(&mut buf)?;
 
         if buf.last() == Some(&b'\n') {
@@ -398,22 +415,21 @@ pub fn collect_secret_value() -> Result<Zeroizing<Vec<u8>>> {
             bail!("No secret value provided.");
         }
 
-        Ok(Zeroizing::new(buf))
+        Ok(buf)
     }
 }
 
 /// Collect a management key as hex input from stdin.
 ///
-/// Prompts with read_hidden. Parses hex using PivManager::parse_mgm_key.
+/// Prompts with `read_hidden`. Parses hex using `PivManager::parse_mgm_key`.
 pub fn collect_mgm_key(algorithm: yubikey::MgmAlgorithmId) -> Result<yubikey::MgmKey> {
     let line = read_hidden("Enter management key (hex): ")?;
-    let trimmed = line.trim();
 
-    if trimmed.is_empty() {
+    if line.is_empty() {
         bail!("Management key is required. No default is used.");
     }
 
-    PivManager::parse_mgm_key(trimmed, algorithm).context("Invalid management key")
+    PivManager::parse_mgm_key(&line, algorithm).context("Invalid management key")
 }
 
 /// Check if any enrolled connected device requires a PIN, and if so, collect it.
@@ -443,9 +459,9 @@ pub fn collect_pin_if_needed(
     }
 
     let pin = collect_pin(&PinRequest {
-        title: "YubiKey PIN".to_string(),
-        description: "Enter the PIN for your YubiKey".to_string(),
-        prompt: "PIN: ".to_string(),
+        title: "YubiKey PIN".to_owned(),
+        description: "Enter the PIN for your YubiKey".to_owned(),
+        prompt: "PIN: ".to_owned(),
         error: None,
     })?;
 
@@ -509,13 +525,16 @@ mod tests {
             error: None,
         };
         let cmds = build_commands(&request);
-        // SETTITLE, SETDESC, SETPROMPT, GETPIN, BYE = 5
-        assert_eq!(cmds.len(), 5);
-        assert_eq!(cmds[0], "SETTITLE YubiKey Auth");
-        assert_eq!(cmds[1], "SETDESC Enter your PIN");
-        assert_eq!(cmds[2], "SETPROMPT PIN:");
-        assert_eq!(cmds[3], "GETPIN");
-        assert_eq!(cmds[4], "BYE");
+        assert_eq!(
+            cmds,
+            [
+                "SETTITLE YubiKey Auth",
+                "SETDESC Enter your PIN",
+                "SETPROMPT PIN:",
+                "GETPIN",
+                "BYE"
+            ]
+        );
     }
 
     #[test]

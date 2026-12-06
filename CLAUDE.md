@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Environment
 
-All development happens inside a sandboxed podman container. The container is based on Arch Linux and includes Rust (edition 2024, requires 1.85+), pcsclite, yubikey tooling, and Claude Code. The host's YubiKey is accessed via a bind-mounted pcscd socket.
+All development happens inside a sandboxed podman container. The container is based on Arch Linux and includes Rust (edition 2024, requires 1.100+), pcsclite, yubikey tooling, and Claude Code. The host's YubiKey is accessed via a bind-mounted pcscd socket.
 
 If you are reading this from inside the container, run cargo commands directly. From the host, use `just` recipes which wrap podman-compose.
 
@@ -35,7 +35,7 @@ This design allows adding/removing YubiKeys without re-encrypting all secrets, a
 
 ## Architecture
 
-The codebase is a single Rust binary crate (~5,800 lines). The source code is the source of truth for behavior.
+The codebase is a single Rust binary crate (~5,100 lines). The source code is the source of truth for behavior.
 
 ### Module layout
 
@@ -43,49 +43,43 @@ The codebase is a single Rust binary crate (~5,800 lines). The source code is th
 src/
 ├── main.rs          Entry point, CLI dispatch, memory protection init
 ├── cli/             CLI command implementations
-│   ├── mod.rs       clap definitions (Cli, Commands, subcommands, value enums, policy converters)
+│   ├── mod.rs       clap definitions (Cli, Commands, subcommands, KeyPolicyArgs, value enums + From impls)
 │   ├── init.rs      Vault creation with first YubiKey enrollment
-│   ├── device.rs    device add/list/remove, master key decryption
+│   ├── device.rs    device add/list/remove, master key decryption, shared enrollment helpers
 │   ├── secret.rs    secret add/get/list/remove/show (secret values via stdin)
-│   ├── unlock.rs    unlock (execute all actions or single secret)
+│   ├── unlock.rs    unlock (all actions, dry run, or single secret)
 │   └── rotate.rs    Master key rotation (re-encrypts all secrets + all device copies)
 ├── crypto/          Cryptographic operations (no hardware dependency)
 │   ├── types.rs     MasterKey, SecretValue, EciesEncryptedData, EncryptedSecret
 │   ├── ecies.rs     ECIES encrypt/decrypt (ephemeral ECDH + HKDF + AES-256-GCM)
 │   ├── symmetric.rs AES-256-GCM secret encrypt/decrypt with AAD binding
+│   ├── gcm.rs       Shared AES-256-GCM seal/open with random nonce
 │   ├── kdf.rs       HKDF-SHA256 key derivation
-│   ├── util.rs      Master key generation, fingerprinting, base64 helpers
+│   ├── util.rs      OS RNG, master key generation, fingerprinting, base64 helpers
 │   └── error.rs     CryptoError enum
 ├── piv/             YubiKey PIV operations
 │   ├── manager.rs   PivManager: key generation, ECDH, slot inspection, mgm-key parsing
 │   ├── types.rs     PivConfig, YubiKeyInfo, SlotInfo
 │   ├── error.rs     PivError enum (WrongPin, TouchTimeout, etc.)
-│   ├── test_defaults.rs  Factory-default PIN/PUK/mgm-key constants [integration only]
-│   └── test_harness.rs   Integration test helpers [integration only]
-├── vault/           Vault storage
-│   ├── mod.rs       Vault I/O (load/save with atomic write + fsync + rename)
-│   ├── types.rs     Vault, Device, SecretEntry structs
-│   └── error.rs     VaultError enum
-├── action/          Action execution engine
-│   ├── mod.rs       ActionExecutor, ordered execution of all actions
-│   ├── cmd.rs       RunCmd: spawn process with secret on stdin
-│   └── error.rs     ActionError enum
+│   └── test_harness.rs  Integration test helpers and factory-default PIN [integration only]
+├── vault.rs         Vault, Device, SecretEntry; VaultError; load/save (atomic write + fsync + rename)
+├── action.rs        Action execution: ordering, running commands with the secret on stdin
 ├── ui.rs            User interaction: output, input, PIN/secret/mgm-key collection, pinentry
-├── notify.rs        Desktop notifications via notify-send (touch prompts)
-└── memory.rs        PR_SET_DUMPABLE, mlock/munlock
+└── memory.rs        PR_SET_DUMPABLE
 ```
 
 ### Key dependencies
 
-- **`yubikey`** — Pinned to git dependency from `iqlusioninc/yubikey.rs` (main branch) for AES management-key APIs not yet on crates.io. This pulls in pre-release crypto crates, so `Cargo.toml` pins them (and several transitive ones) to the exact versions from yubikey's own `Cargo.lock`; the comments there explain why. Do not bump these pins independently: newer pre-releases break compilation.
-- **`p256`** (`=0.14.0-pre.11`) — P-256 ECDH, key parsing, arithmetic
-- **`aes-gcm`** (`0.10`) — AES-256-GCM symmetric encryption
-- **`hkdf`** (`=0.13.0-rc.1`) + **`sha2`** (`=0.11.0-rc.2`) — Key derivation
+- **`yubikey`** (`0.9.0-rc.0`) — PIV operations, including AES management keys (`MgmAlgorithmId`). It no longer rejects weak 3DES management keys, so `PivManager::parse_mgm_key` does that itself with **`des`** (`des::weak_key_test`).
+- **`p256`** (`0.14`) — P-256 ECDH, key parsing, arithmetic
+- **`aes-gcm`** (`0.11`, `zeroize` feature) — AES-256-GCM symmetric encryption
+- **`hkdf`** (`0.13`) + **`sha2`** (`0.11`) — Key derivation
+- **`rand`** (`0.10`) — `rand::rngs::SysRng` for all randomness
 - **`zeroize`** (`1`) — Secure memory cleanup for all sensitive types
 - **`clap`** (`4`) — CLI parsing with derive macros
 - **`anyhow`** — Application-level error handling
 - **`serde`** + **`serde_json`** — Vault serialization
-- **`libc`** — Linux syscalls (prctl, mlock)
+- **`libc`** — Linux syscalls (prctl, termios)
 
 ### Key design details
 
@@ -93,7 +87,7 @@ src/
 - **YubiKey slots:** R1 for production, R20 for integration tests.
 - **Policies:** PIN policy and touch policy are mandatory CLI flags on `init` and `device add` (no defaults).
 - **Action model:** Actions are plain command arrays (`Option<Vec<String>>`), specified via `-- cmd args` on `secret add`. No special-case action types.
-- **AAD binding:** Secret ciphertext is bound to `secret_id || version || action_json` via AES-GCM AAD — prevents swapping, rollback, and action substitution.
+- **AAD binding:** Secret ciphertext is bound to `secret_id || version || action_json` via AES-GCM AAD — prevents swapping, rollback, and action substitution. Use `SecretEntry::seal`/`SecretEntry::decrypt` rather than building the AAD inputs by hand. Known-answer tests in `crypto/` pin the on-disk format; they must never be regenerated to make a change pass.
 - **Atomic vault writes:** write to `.tmp` → fsync → rename, with 0600 file / 0700 directory permissions.
 - **User interaction:** All user-facing I/O goes through `ui::*` functions. PIN entry uses pinentry (Assuan protocol) with echo-disabled stdin fallback via `ui::collect_pin()`.
 - **Secret values:** Collected via `ui::collect_secret_value()` (TTY: hidden double-entry with confirmation; pipe: read until EOF).
@@ -127,3 +121,5 @@ Before every commit, run **`cargo clippy`** and ensure there are zero warnings. 
 - **No dead code:** Do not use `#[allow(dead_code)]` — remove unused functions, methods, fields, and imports instead
 - **No test-specific methods** Do not create `#[cfg(test)]` functions unless completely unavoidable
 - **No raw printing** Do not print to console directly, always use `ui` module
+
+`[lints.clippy]` in `Cargo.toml` enforces part of this: printing outside `ui`, `#[allow]` (use `#[expect]`), and `unsafe` blocks without a `// SAFETY:` comment all warn.

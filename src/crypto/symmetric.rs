@@ -1,14 +1,10 @@
 use super::error::CryptoError;
+use super::gcm;
 use super::types::{EncryptedSecret, MasterKey, SecretValue};
-use super::util::{base64_decode, base64_encode};
-use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-use rand::rand_core::{OsRng, TryRngCore};
-use zeroize::Zeroizing;
 
 /// Build the AAD (Additional Authenticated Data) for secret encryption.
 ///
-/// AAD = secret_id || version (big-endian u32) || tag_byte || optional action JSON
+/// AAD = `secret_id` || version (big-endian u32) || tag byte || optional action JSON
 ///
 /// This binds the ciphertext to its identity, version, and action to prevent
 /// swapping, replay, and action substitution attacks.
@@ -20,18 +16,15 @@ fn build_aad(secret_id: &str, version: u32, action_json: Option<&str>) -> Vec<u8
             aad.push(0x01); // tag: action present
             aad.extend_from_slice(json.as_bytes());
         }
-        None => {
-            aad.push(0x00); // tag: no action
-        }
+        None => aad.push(0x00), // tag: no action
     }
     aad
 }
 
 /// Encrypt a secret value using AES-256-GCM with the master key.
 ///
-/// The secret_id, version, and optional action JSON are included as AAD
+/// The `secret_id`, version, and optional action JSON are included as AAD
 /// to prevent ciphertext swapping, version rollback, and action substitution.
-#[allow(deprecated)] // Nonce::from_slice — aes-gcm pins generic-array 0.14
 pub fn encrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
@@ -39,39 +32,17 @@ pub fn encrypt_secret(
     action_json: Option<&str>,
     plaintext: &[u8],
 ) -> Result<EncryptedSecret, CryptoError> {
-    let aad = build_aad(secret_id, version, action_json);
-
-    // Generate random 12-byte nonce
-    let mut nonce_bytes = [0u8; 12];
-    OsRng
-        .try_fill_bytes(&mut nonce_bytes)
-        .map_err(|e| CryptoError::RandomGeneration(e.to_string()))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
-
-    // Encrypt with AES-256-GCM and AAD
-    let cipher =
-        Aes256Gcm::new_from_slice(&master_key[..]).map_err(|_| CryptoError::EncryptionFailed)?;
-    let ciphertext = cipher
-        .encrypt(
-            nonce,
-            Payload {
-                msg: plaintext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CryptoError::EncryptionFailed)?;
-
-    Ok(EncryptedSecret {
-        nonce: base64_encode(&nonce_bytes),
-        ciphertext: base64_encode(&ciphertext),
-    })
+    gcm::seal(
+        master_key,
+        plaintext,
+        &build_aad(secret_id, version, action_json),
+    )
 }
 
 /// Decrypt a secret value using AES-256-GCM with the master key.
 ///
-/// The secret_id, version, and action_json must match the values used during
+/// The `secret_id`, version, and `action_json` must match the values used during
 /// encryption, or decryption will fail (AAD mismatch).
-#[allow(deprecated)] // Nonce::from_slice — aes-gcm pins generic-array 0.14
 pub fn decrypt_secret(
     master_key: &MasterKey,
     secret_id: &str,
@@ -79,40 +50,19 @@ pub fn decrypt_secret(
     action_json: Option<&str>,
     encrypted: &EncryptedSecret,
 ) -> Result<SecretValue, CryptoError> {
-    let aad = build_aad(secret_id, version, action_json);
-
-    // Decode nonce and ciphertext
-    let nonce_bytes = base64_decode(&encrypted.nonce)?;
-    if nonce_bytes.len() != 12 {
-        return Err(CryptoError::InvalidNonceLength(nonce_bytes.len()));
-    }
-    let nonce = Nonce::from_slice(&nonce_bytes);
-
-    let ciphertext = base64_decode(&encrypted.ciphertext)?;
-    if ciphertext.len() < 16 {
-        return Err(CryptoError::InvalidCiphertext);
-    }
-
-    // Decrypt with AES-256-GCM and AAD
-    let cipher =
-        Aes256Gcm::new_from_slice(&master_key[..]).map_err(|_| CryptoError::DecryptionFailed)?;
-    let plaintext = cipher
-        .decrypt(
-            nonce,
-            Payload {
-                msg: ciphertext.as_ref(),
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CryptoError::DecryptionFailed)?;
-
-    Ok(Zeroizing::new(plaintext))
+    gcm::open(
+        master_key,
+        &encrypted.nonce,
+        &encrypted.ciphertext,
+        &build_aad(secret_id, version, action_json),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::util::generate_master_key;
     use super::*;
+    use zeroize::Zeroizing;
 
     #[test]
     fn test_secret_roundtrip() {
@@ -151,6 +101,48 @@ mod tests {
         .expect("decrypt");
 
         assert_eq!(&decrypted[..], plaintext);
+    }
+
+    /// Ciphertexts written by earlier builds must keep decrypting: this pins
+    /// the AAD layout and the AES-GCM framing of stored secrets.
+    #[test]
+    fn test_decrypts_known_vectors() {
+        let master_key = Zeroizing::new([0x42; 32]);
+
+        let with_action = EncryptedSecret {
+            nonce: "/WdHLXJi/iaGelH/".to_string(),
+            ciphertext: "IfepUYdTrMYUTVvd+XWa0ktMAzV0ogI=".to_string(),
+        };
+        let decrypted = decrypt_secret(
+            &master_key,
+            "gnome-keyring",
+            3,
+            Some(r#"["gnome-keyring-daemon","--unlock"]"#),
+            &with_action,
+        )
+        .expect("decrypt secret with action");
+        assert_eq!(&decrypted[..], b"hunter2");
+
+        let without_action = EncryptedSecret {
+            nonce: "E5sXvl4lO09bVkmu".to_string(),
+            ciphertext: "+HlHHAmVkrN7KT+TVChI8X8f2oFAIRY7IQ==".to_string(),
+        };
+        let decrypted = decrypt_secret(&master_key, "plain", 1, None, &without_action)
+            .expect("decrypt secret without action");
+        assert_eq!(&decrypted[..], b"no action");
+    }
+
+    #[test]
+    fn test_decrypt_invalid_nonce_length() {
+        let master_key = generate_master_key();
+        let mut encrypted = encrypt_secret(&master_key, "s", 1, None, b"value").expect("encrypt");
+        encrypted.nonce = "AAAAAAAAAAA=".to_string(); // 8 bytes instead of 12
+
+        let result = decrypt_secret(&master_key, "s", 1, None, &encrypted);
+        assert!(
+            matches!(result, Err(CryptoError::InvalidNonceLength(8))),
+            "Expected InvalidNonceLength(8), got: {result:?}"
+        );
     }
 
     #[test]

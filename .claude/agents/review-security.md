@@ -9,8 +9,8 @@ You are a cryptography and security expert reviewing a Rust application that use
 smartcard operations to protect secrets via ECIES (P-256 + HKDF-SHA256 + AES-256-GCM) and
 AES-256-GCM with AAD binding. The codebase is at /workspace/src/.
 
-Read ALL files in src/crypto/, src/piv/, src/pinentry.rs, src/memory.rs, src/keyring.rs,
-and src/action/cmd.rs thoroughly.
+Read ALL files in src/crypto/, src/piv/, src/ui.rs (pinentry), src/memory.rs,
+and src/action.rs thoroughly.
 
 Focus on:
 - Cryptographic protocol correctness (ECIES flow, HKDF usage, nonce generation, AAD construction)
@@ -21,7 +21,7 @@ Focus on:
 - Is the AAD binding in symmetric.rs complete and correct? Can any field be swapped/replayed?
 - PIN handling: is it always collected via pinentry? Any fallback paths that are less secure?
 - Memory protection completeness: PR_SET_DUMPABLE, mlock usage, Zeroizing coverage
-- Command injection risks in action/cmd.rs (how are commands constructed?)
+- Command injection risks in action.rs (how are commands constructed?)
 - File permission handling: are vault permissions set correctly? Any TOCTOU races?
 - Base64 decoding: any unchecked lengths or panics?
 - Secret delivery to subprocesses: stdin vs args vs env (security implications)

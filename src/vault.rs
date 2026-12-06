@@ -1,20 +1,29 @@
-use crate::crypto::types::EciesEncryptedData;
-use chrono::{DateTime, Utc};
-use rand::rand_core::{OsRng, TryRngCore};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write as _};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::crypto;
+use crate::crypto::types::{EciesEncryptedData, EncryptedSecret, MasterKey, SecretValue};
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
     #[error("Vault not found at {0}")]
     NotFound(PathBuf),
 
+    #[error("Secret '{0}' not found in vault.")]
+    SecretNotFound(String),
+
     #[error("Unsupported vault version: {version} (expected {expected})")]
     UnsupportedVersion { version: u32, expected: u32 },
 
     #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
@@ -41,6 +50,50 @@ pub struct SecretEntry {
     /// Optional ordering key for action execution (lower runs first)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_order: Option<u32>,
+}
+
+impl SecretEntry {
+    /// The action command to run on unlock; an empty command counts as none.
+    pub fn command(&self) -> Option<&[String]> {
+        self.action.as_deref().filter(|cmd| !cmd.is_empty())
+    }
+
+    /// Decrypt the value of the secret stored under `id`.
+    ///
+    /// The ciphertext is bound to `id`, the entry's version, and its action.
+    pub fn decrypt(&self, id: &str, master_key: &MasterKey) -> anyhow::Result<SecretValue> {
+        let action_json = action_json(self.command())?;
+        let encrypted = EncryptedSecret {
+            nonce: self.nonce.clone(),
+            ciphertext: self.ciphertext.clone(),
+        };
+        Ok(crypto::decrypt_secret(
+            master_key,
+            id,
+            self.version,
+            action_json.as_deref(),
+            &encrypted,
+        )?)
+    }
+
+    /// Encrypt `value` into this entry as the secret stored under `id`,
+    /// binding `id`, the entry's version, and its action.
+    pub fn seal(&mut self, id: &str, master_key: &MasterKey, value: &[u8]) -> anyhow::Result<()> {
+        let action_json = action_json(self.command())?;
+        let EncryptedSecret { nonce, ciphertext } =
+            crypto::encrypt_secret(master_key, id, self.version, action_json.as_deref(), value)?;
+        self.nonce = nonce;
+        self.ciphertext = ciphertext;
+        Ok(())
+    }
+}
+
+/// The JSON form of an action that a secret's ciphertext binds as AAD.
+fn action_json(command: Option<&[String]>) -> anyhow::Result<Option<String>> {
+    command
+        .map(serde_json::to_string)
+        .transpose()
+        .context("Failed to serialize action for AAD")
 }
 
 /// An enrolled YubiKey device
@@ -97,30 +150,7 @@ impl Vault {
         self.devices.iter().any(|d| d.serial == serial)
     }
 
-    /// Check if a secret with the given ID exists
-    pub fn has_secret(&self, id: &str) -> bool {
-        self.secrets.contains_key(id)
-    }
-
-    /// Get all enrolled device serial numbers
-    #[cfg(test)]
-    pub fn device_serials(&self) -> Vec<u32> {
-        self.devices.iter().map(|d| d.serial).collect()
-    }
-
-    /// Get all secret IDs
-    #[cfg(test)]
-    pub fn secret_ids(&self) -> Vec<&str> {
-        self.secrets.keys().map(|s| s.as_str()).collect()
-    }
-
-    /// Get a device by serial number
-    #[cfg(test)]
-    pub fn get_device(&self, serial: u32) -> Option<&Device> {
-        self.devices.iter().find(|d| d.serial == serial)
-    }
-
-    /// Add or replace a device by serial number, updating modified_at
+    /// Add or replace a device by serial number, updating `modified_at`
     pub fn set_device(&mut self, device: Device) {
         self.modified_at = Utc::now();
         if let Some(existing) = self.devices.iter_mut().find(|d| d.serial == device.serial) {
@@ -130,38 +160,56 @@ impl Vault {
         }
     }
 
-    /// Remove a device by serial number, updating modified_at
+    /// Remove a device by serial number, updating `modified_at`
     pub fn remove_device(&mut self, serial: u32) -> Option<Device> {
-        if let Some(pos) = self.devices.iter().position(|d| d.serial == serial) {
-            self.modified_at = Utc::now();
-            Some(self.devices.remove(pos))
-        } else {
-            None
-        }
+        let pos = self.devices.iter().position(|d| d.serial == serial)?;
+        self.modified_at = Utc::now();
+        Some(self.devices.remove(pos))
+    }
+
+    /// Look up a secret by ID
+    pub fn secret(&self, id: &str) -> Result<&SecretEntry, VaultError> {
+        self.secrets
+            .get(id)
+            .ok_or_else(|| VaultError::SecretNotFound(id.to_owned()))
+    }
+
+    /// Add or replace a secret, updating `modified_at`
+    pub fn set_secret(&mut self, id: &str, entry: SecretEntry) {
+        self.secrets.insert(id.to_owned(), entry);
+        self.modified_at = Utc::now();
+    }
+
+    /// Remove a secret by ID, updating `modified_at`
+    pub fn remove_secret(&mut self, id: &str) -> Option<SecretEntry> {
+        let entry = self.secrets.remove(id)?;
+        self.modified_at = Utc::now();
+        Some(entry)
     }
 
     /// Default vault file path: ~/.local/share/piv-unlock/vault.json
     pub fn default_path() -> PathBuf {
-        let data_dir = std::env::var("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
+        let data_dir = std::env::var("XDG_DATA_HOME").map_or_else(
+            |_| {
                 let home = std::env::var("HOME").expect("HOME not set");
                 PathBuf::from(home).join(".local/share")
-            });
+            },
+            PathBuf::from,
+        );
         data_dir.join("piv-unlock").join("vault.json")
     }
 
     /// Load vault from a specific path
     pub fn load_from(path: &Path) -> Result<Self, VaultError> {
-        let contents = std::fs::read_to_string(path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
+        let contents = fs::read_to_string(path).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
                 VaultError::NotFound(path.to_path_buf())
             } else {
                 VaultError::Io(e)
             }
         })?;
 
-        let vault: Vault = serde_json::from_str(&contents)?;
+        let vault: Self = serde_json::from_str(&contents)?;
 
         if vault.version != Self::VERSION {
             return Err(VaultError::UnsupportedVersion {
@@ -175,10 +223,6 @@ impl Vault {
 
     /// Save vault to a specific path with atomic write-fsync-rename
     pub fn save_to(&self, path: &Path) -> Result<(), VaultError> {
-        use std::fs;
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
         // Create parent directory with mode 0700 if needed
         if let Some(parent) = path.parent()
             && !parent.exists()
@@ -187,36 +231,24 @@ impl Vault {
             fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
         }
 
-        // Serialize to pretty JSON
         let json = serde_json::to_string_pretty(self)?;
 
-        // Write to temp file in the same directory
+        // Write to a temp file in the same directory, created with restrictive
+        // permissions atomically (no race window)
         let tmp_path = path.with_extension("json.tmp");
-
-        // Create temp file with restrictive permissions atomically (no race window)
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
             .open(&tmp_path)?;
-
-        let write_result = (|| -> Result<(), VaultError> {
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?; // fsync
-            Ok(())
-        })();
-
-        // Drop file handle before rename
+        let written = file
+            .write_all(json.as_bytes())
+            .and_then(|()| file.sync_all());
         drop(file);
 
-        if let Err(e) = write_result {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(e);
-        }
-
-        // Atomic rename
-        if let Err(e) = fs::rename(&tmp_path, path) {
+        // Atomically replace the vault, cleaning up the temp file on failure
+        if let Err(e) = written.and_then(|()| fs::rename(&tmp_path, path)) {
             let _ = fs::remove_file(&tmp_path);
             return Err(e.into());
         }
@@ -226,10 +258,7 @@ impl Vault {
             && let Ok(dir) = fs::File::open(parent)
         {
             dir.sync_all().map_err(|e| {
-                VaultError::Io(std::io::Error::new(
-                    e.kind(),
-                    format!("failed to fsync parent directory: {e}"),
-                ))
+                io::Error::new(e.kind(), format!("failed to fsync parent directory: {e}"))
             })?;
         }
 
@@ -240,15 +269,27 @@ impl Vault {
 /// Generate a random master key ID (4 random bytes → 8 hex chars)
 pub fn generate_master_key_id() -> String {
     let mut bytes = [0u8; 4];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .expect("system RNG unavailable");
+    crypto::util::fill_random(&mut bytes);
     hex::encode(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn make_test_entry() -> SecretEntry {
+        let now = Utc::now();
+        SecretEntry {
+            description: "test".to_string(),
+            created_at: now,
+            modified_at: now,
+            version: 1,
+            nonce: "bm9uY2U=".to_string(),
+            ciphertext: "Y3Q=".to_string(),
+            action: None,
+            action_order: None,
+        }
+    }
 
     #[test]
     fn test_vault_serialize_deserialize() {
@@ -259,7 +300,7 @@ mod tests {
             modified_at: now,
             master_key_id: "a1b2c3d4".to_string(),
             devices: vec![Device {
-                serial: 12345678,
+                serial: 12_345_678,
                 name: "Primary YubiKey".to_string(),
                 enrolled_at: now,
                 public_key_fingerprint: "sha256:abc123".to_string(),
@@ -308,7 +349,7 @@ mod tests {
         assert_eq!(parsed.version, vault.version);
         assert_eq!(parsed.master_key_id, vault.master_key_id);
         assert_eq!(parsed.devices.len(), 1);
-        assert_eq!(parsed.devices[0].serial, 12345678);
+        assert_eq!(parsed.devices[0].serial, 12_345_678);
         assert_eq!(parsed.secrets.len(), 2);
         assert!(parsed.secrets.contains_key("gnome-keyring"));
         assert!(parsed.secrets.contains_key("ssh-key"));
@@ -329,7 +370,7 @@ mod tests {
     fn test_device_serialize() {
         let now = Utc::now();
         let device = Device {
-            serial: 87654321,
+            serial: 87_654_321,
             name: "Backup Key".to_string(),
             enrolled_at: now,
             public_key_fingerprint: "sha256:def456".to_string(),
@@ -343,26 +384,15 @@ mod tests {
         let json = serde_json::to_string_pretty(&device).expect("serialize");
         let parsed: Device = serde_json::from_str(&json).expect("deserialize");
 
-        assert_eq!(parsed.serial, 87654321);
+        assert_eq!(parsed.serial, 87_654_321);
         assert_eq!(parsed.name, "Backup Key");
         assert_eq!(parsed.public_key_fingerprint, "sha256:def456");
     }
 
     #[test]
     fn test_secret_entry_optional_fields() {
-        let now = Utc::now();
-
         // Without action
-        let entry_no_action = SecretEntry {
-            description: "test".to_string(),
-            created_at: now,
-            modified_at: now,
-            version: 1,
-            nonce: "bm9uY2U=".to_string(),
-            ciphertext: "Y3Q=".to_string(),
-            action: None,
-            action_order: None,
-        };
+        let entry_no_action = make_test_entry();
         let json = serde_json::to_string(&entry_no_action).expect("serialize");
         assert!(
             !json.contains("action"),
@@ -384,6 +414,36 @@ mod tests {
     }
 
     #[test]
+    fn test_secret_entry_command() {
+        let mut entry = make_test_entry();
+        assert_eq!(entry.command(), None);
+
+        entry.action = Some(vec![]);
+        assert_eq!(entry.command(), None, "an empty action counts as none");
+
+        entry.action = Some(vec!["true".to_string()]);
+        assert_eq!(entry.command(), Some(&["true".to_string()][..]));
+    }
+
+    #[test]
+    fn test_secret_entry_seal_decrypt_roundtrip() {
+        let master_key = crypto::generate_master_key();
+        let mut entry = SecretEntry {
+            action: Some(vec!["true".to_string()]),
+            ..make_test_entry()
+        };
+
+        entry.seal("s1", &master_key, b"value").expect("seal");
+        let decrypted = entry.decrypt("s1", &master_key).expect("decrypt");
+        assert_eq!(&decrypted[..], b"value");
+
+        // The ciphertext is bound to the ID and the action
+        assert!(entry.decrypt("s2", &master_key).is_err());
+        entry.action = Some(vec!["false".to_string()]);
+        assert!(entry.decrypt("s1", &master_key).is_err());
+    }
+
+    #[test]
     fn test_generate_master_key_id() {
         let id1 = generate_master_key_id();
         let id2 = generate_master_key_id();
@@ -395,25 +455,9 @@ mod tests {
     }
 
     fn make_test_vault() -> Vault {
-        let now = Utc::now();
-        Vault {
-            version: Vault::VERSION,
-            created_at: now,
-            modified_at: now,
-            master_key_id: "a1b2c3d4".to_string(),
-            devices: vec![Device {
-                serial: 12345678,
-                name: "Test Key".to_string(),
-                enrolled_at: now,
-                public_key_fingerprint: "sha256:abc".to_string(),
-                encrypted_master_key: EciesEncryptedData {
-                    ephemeral_pubkey: "dGVzdA==".to_string(),
-                    nonce: "bm9uY2U=".to_string(),
-                    ciphertext: "Y3Q=".to_string(),
-                },
-            }],
-            secrets: HashMap::new(),
-        }
+        let mut vault = Vault::new();
+        vault.set_device(make_test_device(12_345_678, "Test Key"));
+        vault
     }
 
     #[test]
@@ -428,7 +472,7 @@ mod tests {
         assert_eq!(loaded.version, vault.version);
         assert_eq!(loaded.master_key_id, vault.master_key_id);
         assert_eq!(loaded.devices.len(), 1);
-        assert_eq!(loaded.devices[0].serial, 12345678);
+        assert_eq!(loaded.devices[0].serial, 12_345_678);
     }
 
     #[test]
@@ -441,7 +485,7 @@ mod tests {
     fn test_load_invalid_json() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("vault.json");
-        std::fs::write(&path, "not json at all!!!").expect("write");
+        fs::write(&path, "not json at all!!!").expect("write");
 
         let result = Vault::load_from(&path);
         assert!(matches!(result, Err(VaultError::Json(_))));
@@ -455,7 +499,7 @@ mod tests {
         let mut vault = make_test_vault();
         vault.version = 99;
         let json = serde_json::to_string_pretty(&vault).expect("serialize");
-        std::fs::write(&path, json).expect("write");
+        fs::write(&path, json).expect("write");
 
         let result = Vault::load_from(&path);
         assert!(
@@ -472,8 +516,6 @@ mod tests {
 
     #[test]
     fn test_directory_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().expect("tempdir");
         let vault_dir = dir.path().join("nested");
         let path = vault_dir.join("vault.json");
@@ -481,21 +523,19 @@ mod tests {
         let vault = make_test_vault();
         vault.save_to(&path).expect("save");
 
-        let meta = std::fs::metadata(&vault_dir).expect("metadata");
+        let meta = fs::metadata(&vault_dir).expect("metadata");
         assert_eq!(meta.permissions().mode() & 0o777, 0o700);
     }
 
     #[test]
     fn test_file_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("vault.json");
 
         let vault = make_test_vault();
         vault.save_to(&path).expect("save");
 
-        let meta = std::fs::metadata(&path).expect("metadata");
+        let meta = fs::metadata(&path).expect("metadata");
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
     }
 
@@ -515,8 +555,8 @@ mod tests {
     fn test_new_vault_is_empty() {
         let vault = Vault::new();
         assert_eq!(vault.version, Vault::VERSION);
-        assert_eq!(vault.devices.len(), 0);
-        assert_eq!(vault.secrets.len(), 0);
+        assert!(vault.devices.is_empty());
+        assert!(vault.secrets.is_empty());
         assert_eq!(vault.master_key_id.len(), 8);
     }
 
@@ -537,13 +577,12 @@ mod tests {
     #[test]
     fn test_set_and_get_device() {
         let mut vault = Vault::new();
-        let device = make_test_device(111, "Key A");
-        vault.set_device(device);
+        vault.set_device(make_test_device(111, "Key A"));
 
         assert!(vault.has_device(111));
-        let got = vault.get_device(111).expect("device should exist");
-        assert_eq!(got.serial, 111);
-        assert_eq!(got.name, "Key A");
+        assert_eq!(vault.devices.len(), 1);
+        assert_eq!(vault.devices[0].serial, 111);
+        assert_eq!(vault.devices[0].name, "Key A");
     }
 
     #[test]
@@ -553,7 +592,7 @@ mod tests {
         vault.set_device(make_test_device(111, "Key A v2"));
 
         assert_eq!(vault.devices.len(), 1);
-        assert_eq!(vault.get_device(111).unwrap().name, "Key A v2");
+        assert_eq!(vault.devices[0].name, "Key A v2");
     }
 
     #[test]
@@ -562,9 +601,8 @@ mod tests {
         vault.set_device(make_test_device(111, "Key A"));
         assert!(vault.has_device(111));
 
-        let removed = vault.remove_device(111);
-        assert!(removed.is_some());
-        assert_eq!(removed.unwrap().serial, 111);
+        let removed = vault.remove_device(111).expect("device should be removed");
+        assert_eq!(removed.serial, 111);
         assert!(!vault.has_device(111));
     }
 
@@ -575,57 +613,62 @@ mod tests {
     }
 
     #[test]
-    fn test_device_serials() {
+    fn test_multiple_devices() {
         let mut vault = Vault::new();
         vault.set_device(make_test_device(111, "A"));
         vault.set_device(make_test_device(222, "B"));
         vault.set_device(make_test_device(333, "C"));
 
-        let mut serials = vault.device_serials();
-        serials.sort();
+        let mut serials: Vec<u32> = vault.devices.iter().map(|d| d.serial).collect();
+        serials.sort_unstable();
         assert_eq!(serials, vec![111, 222, 333]);
     }
 
     #[test]
-    fn test_has_secret() {
+    fn test_secret_lookup() {
         let mut vault = Vault::new();
-        assert!(!vault.has_secret("test"));
+        assert!(matches!(
+            vault.secret("test"),
+            Err(VaultError::SecretNotFound(id)) if id == "test"
+        ));
 
-        vault.secrets.insert(
-            "test".to_string(),
-            SecretEntry {
-                description: "test secret".to_string(),
-                created_at: Utc::now(),
-                modified_at: Utc::now(),
-                version: 1,
-                nonce: "bm9uY2U=".to_string(),
-                ciphertext: "Y3Q=".to_string(),
-                action: None,
-                action_order: None,
-            },
-        );
-        assert!(vault.has_secret("test"));
+        vault.set_secret("test", make_test_entry());
+        assert_eq!(vault.secret("test").expect("secret").description, "test");
     }
 
     #[test]
-    fn test_secret_ids() {
-        let mut vault = Vault::new();
-        let entry = SecretEntry {
-            description: "test".to_string(),
-            created_at: Utc::now(),
-            modified_at: Utc::now(),
-            version: 1,
-            nonce: "bm9uY2U=".to_string(),
-            ciphertext: "Y3Q=".to_string(),
-            action: None,
-            action_order: None,
-        };
-        vault.secrets.insert("alpha".to_string(), entry.clone());
-        vault.secrets.insert("beta".to_string(), entry);
+    fn test_secret_not_found_message() {
+        let vault = Vault::new();
+        let err = vault.secret("missing").expect_err("lookup should fail");
+        assert_eq!(err.to_string(), "Secret 'missing' not found in vault.");
+    }
 
-        let mut ids = vault.secret_ids();
-        ids.sort();
-        assert_eq!(ids, vec!["alpha", "beta"]);
+    #[test]
+    fn test_remove_secret() {
+        let mut vault = Vault::new();
+        vault.set_secret("alpha", make_test_entry());
+        vault.set_secret("beta", make_test_entry());
+
+        assert!(vault.remove_secret("alpha").is_some());
+        assert!(vault.remove_secret("alpha").is_none());
+        assert_eq!(vault.secrets.keys().collect::<Vec<_>>(), ["beta"]);
+    }
+
+    #[test]
+    fn test_remove_secret_persists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vault.json");
+
+        let mut vault = make_test_vault();
+        vault.set_secret("to-remove", make_test_entry());
+        vault.save_to(&path).expect("save");
+
+        let mut vault = Vault::load_from(&path).expect("load");
+        vault.remove_secret("to-remove");
+        vault.save_to(&path).expect("save");
+
+        let reloaded = Vault::load_from(&path).expect("reload");
+        assert!(!reloaded.secrets.contains_key("to-remove"));
     }
 
     #[test]
@@ -637,7 +680,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
 
         vault.set_device(make_test_device(111, "Key A"));
-        assert!(vault.modified_at >= original_modified);
+        assert!(vault.modified_at > original_modified);
     }
 
     #[test]
@@ -649,6 +692,21 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
 
         vault.remove_device(111);
-        assert!(vault.modified_at >= after_set);
+        assert!(vault.modified_at > after_set);
+    }
+
+    #[test]
+    fn test_secret_changes_update_modified_at() {
+        let mut vault = Vault::new();
+        let created = vault.modified_at;
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        vault.set_secret("s1", make_test_entry());
+        let after_set = vault.modified_at;
+        assert!(after_set > created);
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        vault.remove_secret("s1");
+        assert!(vault.modified_at > after_set);
     }
 }

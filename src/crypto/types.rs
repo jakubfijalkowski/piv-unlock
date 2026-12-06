@@ -20,7 +20,7 @@ pub struct EciesEncryptedData {
     pub ciphertext: String,
 }
 
-/// AES-GCM encrypted data (used for secret encryption)
+/// AES-256-GCM output: the secrets layer stores it, and the ECIES layer wraps it
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EncryptedSecret {
     /// 12-byte AES-GCM nonce, base64-encoded

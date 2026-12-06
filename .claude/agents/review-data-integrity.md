@@ -6,7 +6,7 @@ model: opus
 ---
 
 You are reviewing data integrity and persistence in a Rust application at /workspace/src/.
-Read ALL files in src/vault/ and the CLI commands that modify the vault (src/cli/init.rs,
+Read src/vault.rs and the CLI commands that modify the vault (src/cli/init.rs,
 src/cli/device.rs, src/cli/secret.rs, src/cli/rotate.rs).
 
 Focus on:
