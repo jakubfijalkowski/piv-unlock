@@ -20,7 +20,7 @@ Focus on:
 - Is the Cargo.lock committed? (important for reproducible builds of a binary)
 - Are there any dependency conflicts or resolution issues visible?
 
-Also read /workspace/DIVERGE.md if it exists for known dependency issues.
+The comments in /workspace/Cargo.toml explain why the pre-release crates are pinned.
 
 For each finding, report:
 - Severity: low/medium/high

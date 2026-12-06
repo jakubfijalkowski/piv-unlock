@@ -35,7 +35,7 @@ This design allows adding/removing YubiKeys without re-encrypting all secrets, a
 
 ## Architecture
 
-The codebase is a single Rust binary crate (~5,400 lines). Detailed specifications exist in `specs/` covering the CLI, crypto module, PIV management, secret management, dev environment, and testing strategy. The implementation follows these specs; deviations are tracked in `DIVERGE.md`.
+The codebase is a single Rust binary crate (~5,800 lines). The source code is the source of truth for behavior.
 
 ### Module layout
 
@@ -77,7 +77,7 @@ src/
 
 ### Key dependencies
 
-- **`yubikey`** — Pinned to git dependency from `iqlusioninc/yubikey.rs` (main branch) for AES management-key APIs not yet on crates.io. This pulls in pre-release crypto crates; see `DIVERGE.md` for exact version pins.
+- **`yubikey`** — Pinned to git dependency from `iqlusioninc/yubikey.rs` (main branch) for AES management-key APIs not yet on crates.io. This pulls in pre-release crypto crates, so `Cargo.toml` pins them (and several transitive ones) to the exact versions from yubikey's own `Cargo.lock`; the comments there explain why. Do not bump these pins independently: newer pre-releases break compilation.
 - **`p256`** (`=0.14.0-pre.11`) — P-256 ECDH, key parsing, arithmetic
 - **`aes-gcm`** (`0.10`) — AES-256-GCM symmetric encryption
 - **`hkdf`** (`=0.13.0-rc.1`) + **`sha2`** (`=0.11.0-rc.2`) — Key derivation
@@ -102,14 +102,11 @@ src/
 
 ## Workflow
 
-Implementation is driven by `IMPLEMENTATION_PLAN.md` which is organized into phases of atomic tasks. Use the slash commands:
+Slash commands:
 
-- `/spec` — write or adjust a specification in `specs/`
-- `/impl-plan` — create or extend the implementation plan
-- `/go` — implement a single task from the plan, test it, mark complete, and commit
 - `/fix` — debug and fix a specific issue
-
-When implementing (`/go`): do one task at a time, test thoroughly, record deviations in `DIVERGE.md`, and stop after each task.
+- `/full-review` — run all `review-*` subagents in parallel and triage their findings
+- `/oracle-review` — review the code via the `oracle` skill (external Codex CLI)
 
 ## Pre-commit Checklist
 
